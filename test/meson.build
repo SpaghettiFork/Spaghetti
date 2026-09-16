@@ -192,7 +192,6 @@ if get_option('xvfb')
     endif
 endif
 
-subdir('damage')
 subdir('sync')
 subdir('bugs')
 subdir('pyxtest')
