@@ -164,7 +164,7 @@ class TestSyncDestroyFence:
 
         # Client B destroys the fence, triggering the UAF in
         # miSyncDestroyFence's trigger list iteration.
-        client_b = RawX11Connection(xserver.display_num)
+        client_b = RawX11Connection.connect(xserver.display_num)
         try:
             ext_b = client_b.query_extension(Extension.SYNC)
             assert ext_b is not None
@@ -236,7 +236,7 @@ class TestFreeCounter:
 
         # Client B destroys the counter, triggering the UAF in
         # FreeCounter's trigger list iteration.
-        client_b = RawX11Connection(xserver.display_num)
+        client_b = RawX11Connection.connect(xserver.display_num)
         try:
             ext_b = client_b.query_extension(Extension.SYNC)
             assert ext_b is not None
@@ -323,7 +323,7 @@ class TestFreeCounter:
         # FreeCounter iterates: frees node for group1-cond1, then
         # CounterDestroyed on group1-cond2 triggers FreeAwait which
         # scans pTriglist (now stale without the fix).
-        client_b = RawX11Connection(xserver.display_num)
+        client_b = RawX11Connection.connect(xserver.display_num)
         try:
             ext_b = client_b.query_extension(Extension.SYNC)
             assert ext_b is not None
@@ -380,7 +380,7 @@ class TestFreeCounter:
         client_a.send_request(req.to_bytes())
         time.sleep(0.3)
 
-        client_b = RawX11Connection(xserver.display_num)
+        client_b = RawX11Connection.connect(xserver.display_num)
         try:
             ext_b = client_b.query_extension(Extension.SYNC)
             assert ext_b is not None
@@ -459,7 +459,7 @@ class TestSyncChangeCounter:
         # Client B sets the counter to 100, satisfying both conditions.
         # SyncChangeCounter fires the first trigger, which frees both
         # trigger list nodes via FreeAwait. The saved pnext dangles.
-        client_b = RawX11Connection(xserver.display_num)
+        client_b = RawX11Connection.connect(xserver.display_num)
         try:
             ext_b = client_b.query_extension(Extension.SYNC)
             assert ext_b is not None
