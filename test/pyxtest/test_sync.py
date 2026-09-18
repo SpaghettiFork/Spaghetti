@@ -177,7 +177,7 @@ class TestSyncDestroyFence:
                 fence_id=fence_id,
             )
             client_b.send_request(req.to_bytes())
-            time.sleep(0.5)
+            client_b.sync()
 
             assert xserver.is_alive, (
                 "Server crashed - miSyncDestroyFence UAF (ZDI-CAN-30159)"
@@ -249,7 +249,7 @@ class TestFreeCounter:
                 counter_id=counter_id,
             )
             client_b.send_request(req.to_bytes())
-            time.sleep(0.5)
+            client_b.sync()
 
             assert xserver.is_alive, "Server crashed - FreeCounter UAF (ZDI-CAN-30163)"
         finally:
@@ -336,7 +336,7 @@ class TestFreeCounter:
                 counter_id=counter_id,
             )
             client_b.send_request(req.to_bytes())
-            time.sleep(0.5)
+            client_b.sync()
 
             assert xserver.is_alive, (
                 "Server crashed - stale pTriglist head in FreeCounter"
@@ -393,7 +393,7 @@ class TestFreeCounter:
                 fence_id=fence_id,
             )
             client_b.send_request(req.to_bytes())
-            time.sleep(0.5)
+            client_b.sync()
 
             assert xserver.is_alive, (
                 "Server crashed - stale pTriglist head in miSyncDestroyFence"
@@ -474,7 +474,7 @@ class TestSyncChangeCounter:
                 value_lo=100,
             )
             client_b.send_request(req.to_bytes())
-            time.sleep(0.5)
+            client_b.sync()
 
             assert xserver.is_alive, (
                 "Server crashed - SyncChangeCounter UAF (ZDI-CAN-30164)"
