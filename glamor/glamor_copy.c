@@ -173,7 +173,27 @@ glamor_copy_bail(DrawablePtr src,
                  Pixel bitplane,
                  void *closure)
 {
-    if (glamor_prepare_access(dst, GLAMOR_ACCESS_RW) && glamor_prepare_access(src, GLAMOR_ACCESS_RO)) {
+    PixmapPtr src_pixmap = glamor_get_drawable_pixmap(src);
+    PixmapPtr dst_pixmap = glamor_get_drawable_pixmap(dst);
+    Bool bounded = !bitplane && nbox == 1 && src_pixmap != dst_pixmap;
+    Bool prepared = FALSE;
+
+    if (bounded) {
+        int width = box->x2 - box->x1;
+        int height = box->y2 - box->y1;
+        int dst_x = box->x1 - dst->x;
+        int dst_y = box->y1 - dst->y;
+        int src_x = box->x1 + dx - src->x;
+        int src_y = box->y1 + dy - src->y;
+
+        prepared = glamor_prepare_access_box(dst, GLAMOR_ACCESS_RW, dst_x, dst_y, width, height) &&
+                   glamor_prepare_access_box(src, GLAMOR_ACCESS_RO, src_x, src_y, width, height);
+    } else {
+        prepared = glamor_prepare_access(dst, GLAMOR_ACCESS_RW) &&
+                   glamor_prepare_access(src, GLAMOR_ACCESS_RO);
+    }
+
+    if (prepared) {
         if (bitplane) {
             if (src->bitsPerPixel > 1)
                 fbCopyNto1(src, dst, gc, box, nbox, dx, dy,
