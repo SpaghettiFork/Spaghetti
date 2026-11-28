@@ -23,6 +23,7 @@
 #include "glamor_priv.h"
 #include "glamor_transfer.h"
 
+#define GLAMOR_TRANSFER_STAGE_LIMIT 1048576
 #if __has_attribute(vector_size)
 typedef uint32_t v4ui __attribute__((vector_size(16)));
 #define GLAMOR_V4UI_COUNT 4
@@ -32,25 +33,29 @@ typedef uint32_t v4ui;
 #endif
 
 static inline void
-glamor_fixup_alpha_row(uint32_t *dst, const uint32_t *src,
-                       int width, int height, int stride)
+glamor_fixup_alpha_rows(uint32_t *dst, const uint32_t *src,
+                        int width, int height, int src_stride)
 {
+    const uint32_t opaque_alpha = 0xff000000;
 #if GLAMOR_V4UI_COUNT > 1
-    const v4ui alpha_mask = { 0xff000000, 0xff000000, 0xff000000, 0xff000000 };
+    const v4ui alpha_mask = { opaque_alpha, opaque_alpha, opaque_alpha, opaque_alpha };
 #else
-    const uint32_t alpha_mask = 0xff000000;
+    const v4ui alpha_mask = opaque_alpha;
 #endif
-    int y, i;
 
-    for (y = 0; y < height; y++, dst += stride, src += stride) {
-        for (i = 0; i + GLAMOR_V4UI_COUNT <= width; i += GLAMOR_V4UI_COUNT) {
-            const v4ui *vp = (const v4ui *)(src + i);
-            v4ui *dp = (v4ui *)(dst + i);
-            *dp = *vp | alpha_mask;
+    for (int y = 0; y < height; y++, dst += width, src += src_stride) {
+        int i = 0;
+
+        for (; i + GLAMOR_V4UI_COUNT <= width; i += GLAMOR_V4UI_COUNT) {
+            v4ui pixels;
+
+            memcpy(&pixels, src + i, sizeof(pixels));
+            pixels |= alpha_mask;
+            memcpy(dst + i, &pixels, sizeof(pixels));
         }
 
         for (; i < width; i++)
-            dst[i] = src[i] | (uint32_t)0xff000000;
+            dst[i] = src[i] | opaque_alpha;
     }
 }
 
@@ -70,23 +75,17 @@ glamor_upload_boxes(DrawablePtr drawable, BoxPtr in_boxes, int in_nbox,
     int                         box_index;
     const struct glamor_format *f = glamor_format_for_pixmap(pixmap);
     int                         bytes_per_pixel = PICT_FORMAT_BPP(f->render_format) >> 3;
-    char *tmp_bits = NULL;
-
-    if (glamor_drawable_effective_depth(drawable) == 24 && pixmap->drawable.depth == 32) {
-        int tmp_height = pixmap->drawable.height - dy_dst + dy_src;
-        if (_X_LIKELY(tmp_height > 0)) {
-            if (byte_stride > 0 && tmp_height > INT_MAX / byte_stride)
-                return;
-            tmp_bits = XNFalloc(byte_stride * tmp_height);
-        }
-    }
+    Bool fixup_alpha = glamor_drawable_effective_depth(drawable) == 24 &&
+                       pixmap->drawable.depth == 32;
+    uint32_t *stage = NULL;
+    size_t stage_bytes = 0;
 
     glamor_make_current(glamor_priv);
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 
     if (glamor_priv->has_unpack_subimage)
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, byte_stride / bytes_per_pixel);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, fixup_alpha ? 0 : byte_stride / bytes_per_pixel);
 
     glamor_pixmap_loop(priv, box_index) {
         BoxPtr                  box = glamor_pixmap_box_at(priv, box_index);
@@ -103,7 +102,6 @@ glamor_upload_boxes(DrawablePtr drawable, BoxPtr in_boxes, int in_nbox,
             int y1 = MAX(boxes->y1 + dy_dst, box->y1);
             int y2 = MIN(boxes->y2 + dy_dst, box->y2);
 
-            uint32_t *src_line;
             size_t ofs = (y1 - dy_dst + dy_src) * byte_stride;
             ofs += (x1 - dx_dst + dx_src) * bytes_per_pixel;
 
@@ -112,16 +110,33 @@ glamor_upload_boxes(DrawablePtr drawable, BoxPtr in_boxes, int in_nbox,
             if (x2 <= x1 || y2 <= y1)
                 continue;
 
-            src_line = (uint32_t *)(bits + ofs);
+            uint8_t *src = bits + ofs;
 
-            if (tmp_bits) {
-                uint32_t *tmp_line = (uint32_t *)(tmp_bits + ofs);
+            if (fixup_alpha) {
+                int width = x2 - x1;
+                int row_bytes = width * sizeof(*stage);
+                int max_rows = MAX(1, GLAMOR_TRANSFER_STAGE_LIMIT / row_bytes);
+                int stage_rows = MIN(y2 - y1, max_rows);
+                size_t required = (size_t) row_bytes * stage_rows;
 
-                /* Make sure any sampling of the alpha channel will return 1.0 */
-                glamor_fixup_alpha_row(tmp_line, src_line, x2 - x1,
-                                       y2 - y1, byte_stride / sizeof(uint32_t));
+                if (required > stage_bytes) {
+                    stage = XNFrealloc(stage, required);
+                    stage_bytes = required;
+                }
 
-                src_line = (uint32_t *)(tmp_bits + ofs);
+                /* Make sure sampling the alpha channel returns 1.0. */
+                for (int y = y1; y < y2;) {
+                    int rows = MIN(y2 - y, stage_rows);
+
+                    glamor_fixup_alpha_rows(stage, (const uint32_t *) src, width,
+                                            rows, byte_stride / sizeof(uint32_t));
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, x1 - box->x1, y - box->y1,
+                                    width, rows, f->format, f->type, stage);
+                    src += (size_t) rows * byte_stride;
+                    y += rows;
+                }
+
+                continue;
             }
 
             if (glamor_priv->has_unpack_subimage ||
@@ -130,9 +145,8 @@ glamor_upload_boxes(DrawablePtr drawable, BoxPtr in_boxes, int in_nbox,
                                 x1 - box->x1, y1 - box->y1,
                                 x2 - x1, y2 - y1,
                                 f->format, f->type,
-                                src_line);
+                                src);
             } else {
-                uint8_t *src = (uint8_t*)src_line;
                 for (; y1 < y2; y1++, src += byte_stride) {
                     glTexSubImage2D(GL_TEXTURE_2D, 0,
                                     x1 - box->x1, y1 - box->y1,
@@ -144,7 +158,7 @@ glamor_upload_boxes(DrawablePtr drawable, BoxPtr in_boxes, int in_nbox,
         }
     }
 
-    free(tmp_bits);
+    free(stage);
 
     if (glamor_priv->has_unpack_subimage)
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
