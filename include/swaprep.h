@@ -26,6 +26,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #ifndef SWAPREP_H
 #define SWAPREP_H 1
 
+#include "misc.h"
+
 extern void Swap32Write(ClientPtr /* pClient */ ,
                         int /* size */ ,
                         CARD32 * /* pbuf */ );
@@ -256,5 +258,13 @@ SWAPREP_PROC(SUnmapNotifyEvent);
 SWAPREP_PROC(SVisibilityEvent);
 
 #undef SWAPREP_PROC
+
+static inline void
+SwapGetImageReply(xGetImageReply *reply)
+{
+    swaps(&reply->sequenceNumber);
+    swapl(&reply->length);
+    swapl(&reply->visual);
+}
 
 #endif                          /* SWAPREP_H */
