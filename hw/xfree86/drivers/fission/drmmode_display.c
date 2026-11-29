@@ -767,6 +767,11 @@ drm_mode_ensure_blob(xf86CrtcPtr crtc, const drmModeModeInfo* mode_info)
                                     &mode->mode_info,
                                     sizeof(mode->mode_info),
                                     &mode->blob_id);
+    if (ret) {
+        free(mode);
+        return ret;
+    }
+
     drmmode_crtc->current_mode = mode;
     xorg_list_add(&mode->entry, &drmmode_crtc->mode_list);
 
