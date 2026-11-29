@@ -442,7 +442,7 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
     modesettingPtr ms = modesettingPTR(scrn);
     PixmapPtr pixmap = screen->GetScreenPixmap(screen);
     xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
-    uint32_t old_fb_id;
+    uint32_t old_fb_id = 0;
     int i;
 
     vrr_set_flip_window(screen, NULL);
@@ -471,8 +471,7 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
      * recreate it for the screen, not for each CRTC. Keep the old framebuffer
      * alive until all modesets are complete.
      */
-    old_fb_id = ms->drmmode.fb_id;
-    ms->drmmode.fb_id = 0;
+    XORG_EXCHANGE(old_fb_id, ms->drmmode.fb_id)
 
     for (i = 0; i < config->num_crtc; i++) {
         xf86CrtcPtr crtc = config->crtc[i];
