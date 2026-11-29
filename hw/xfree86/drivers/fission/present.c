@@ -423,7 +423,8 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
 
     vrr_set_flip_window(screen, NULL);
 
-    if (ms_present_check_unflip(NULL, screen->root, pixmap, TRUE, NULL)) {
+    if (!ms->drmmode.pending_modeset &&
+        ms_present_check_unflip(NULL, screen->root, pixmap, TRUE, NULL)) {
         struct ms_present_vblank_event *event;
 
         event = calloc(1, sizeof(struct ms_present_vblank_event));
