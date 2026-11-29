@@ -34,6 +34,7 @@
 #include <xf86drm.h>
 #include <xf86Crtc.h>
 #include <damage.h>
+#include <present.h>
 #include <X11/extensions/dpmsconst.h>
 #include <shadow.h>
 
@@ -115,7 +116,6 @@ typedef struct _modesettingRec {
     void *driver;
 
     drmmode_rec drmmode;
-
     drmEventContext event_context;
 
     /**
@@ -185,6 +185,8 @@ typedef struct _modesettingRec {
         void (*set_modifiers_func)(ScreenPtr, dri3_get_modifiers_proc);
     } soft2d;
 #endif
+
+    present_screen_info_rec present_info;
 } modesettingRec, *modesettingPtr;
 
 #define glamor_finish(screen) ms->glamor.finish(screen)

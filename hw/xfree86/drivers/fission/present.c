@@ -471,7 +471,7 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
 }
 #endif
 
-static present_screen_info_rec ms_present_screen_info = {
+static const present_screen_info_rec ms_present_screen_info = {
     .version = SPAGHETTI,
 
     .get_crtc = ms_present_get_crtc,
@@ -510,9 +510,12 @@ ms_present_screen_init(ScreenPtr screen)
     ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
     modesettingPtr ms = modesettingPTR(scrn);
     Bool async_supported = ms_present_async_supported(ms);
-    
+    present_screen_info_ptr info = &ms->present_info;
+
+    *info = ms_present_screen_info;
+
     if (async_supported && ms->drmmode.glamor) {
-        ms_present_screen_info.capabilities |= PresentCapabilityAsync;
+        info->capabilities |= PresentCapabilityAsync;
 
         ms->drmmode.can_async_flip = TRUE;
     } else {
@@ -520,10 +523,10 @@ ms_present_screen_init(ScreenPtr screen)
                                                        DRM_FORMAT_MOD_LINEAR, TRUE);
 
         if (async_supported) {
-            ms_present_screen_info.capabilities |= PresentCapabilityAsync;
+            info->capabilities |= PresentCapabilityAsync;
             ms->drmmode.can_async_flip = TRUE;
         }
     }
 
-    return present_screen_init(screen, &ms_present_screen_info);
+    return present_screen_init(screen, info);
 }
