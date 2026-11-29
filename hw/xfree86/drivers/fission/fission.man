@@ -84,8 +84,7 @@ as rotated and scaled CRTCs.
 .sp 2
 Not supported on soft2d.
 .sp 2
-TearFree does not mitigate against applications that utilize
-PresentOptionAsyncMayTear.
+TearFree does not currently mitigate against fullscreen applications.
 .sp 2
 The default is
 .B on.
