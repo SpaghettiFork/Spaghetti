@@ -165,21 +165,6 @@ glamor_upload_boxes(DrawablePtr drawable, BoxPtr in_boxes, int in_nbox,
 }
 
 /*
- * Upload a region of data
- */
-
-void
-glamor_upload_region(DrawablePtr drawable, RegionPtr region,
-                     int region_x, int region_y,
-                     uint8_t *bits, uint32_t byte_stride)
-{
-    glamor_upload_boxes(drawable, RegionRects(region), RegionNumRects(region),
-                        -region_x, -region_y,
-                        0, 0,
-                        bits, byte_stride);
-}
-
-/*
  * Read stuff from the drawable's backing pixmap FBOs and write to memory
  */
 void

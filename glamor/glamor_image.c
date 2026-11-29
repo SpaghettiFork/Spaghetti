@@ -70,8 +70,10 @@ glamor_put_image_zpixmap_gl(DrawablePtr drawable, GCPtr gc, int depth, int x, in
     }
 
     glamor_make_current(glamor_priv);
-
-    glamor_upload_region(drawable, &region, x, y, (uint8_t *) bits, byte_stride);
+    glamor_upload_boxes(drawable, RegionRects(&region), RegionNumRects(&region),
+                        -x, -y,
+                        0, 0,
+                        (uint8_t *) bits, byte_stride);
 
     RegionUninit(&region);
     return TRUE;
