@@ -418,6 +418,7 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
     modesettingPtr ms = modesettingPTR(scrn);
     PixmapPtr pixmap = screen->GetScreenPixmap(screen);
     xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    uint32_t old_fb_id = 0;
     int i;
 
     vrr_set_flip_window(screen, NULL);
@@ -441,6 +442,13 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
 
     ms->drmmode.present_flipping = FALSE;
 
+    /*
+     * The framebuffer is shared by all CRTCs. Clear it once so that modesets
+     * recreate it for the screen, not for each CRTC. Keep the old framebuffer
+     * alive until all modesets are complete.
+     */
+    XORG_EXCHANGE(old_fb_id, ms->drmmode.fb_id)
+
     for (i = 0; i < config->num_crtc; i++) {
         xf86CrtcPtr crtc = config->crtc[i];
         drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
@@ -448,21 +456,15 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
         if (!crtc->enabled)
             continue;
 
-        /* info->drmmode.fb_id still points to the FB for the last flipped BO.
-         * Clear it, drmmode_set_mode_major will re-create it
-         */
-        if (drmmode_crtc->drmmode->fb_id) {
-            drmModeRmFB(drmmode_crtc->drmmode->fd,
-                drmmode_crtc->drmmode->fb_id);
-            drmmode_crtc->drmmode->fb_id = 0;
-        }
-
         if (drmmode_crtc->dpms_mode == DPMSModeOn)
             crtc->funcs->set_mode_major(crtc, &crtc->mode,
                                         crtc->rotation, crtc->x, crtc->y);
         else
             drmmode_crtc->need_modeset = TRUE;
     }
+
+    if (old_fb_id)
+        drmModeRmFB(ms->drmmode.fd, old_fb_id);
 
     present_event_notify(event_id, 0, 0);
 }
