@@ -28,12 +28,15 @@
 #include <drm_fourcc.h>
 #include <unistd.h>
 
-static const uint32_t drm_fmt_by_bpp[33] = {
-    [8]  = DRM_FORMAT_C8,
-    [16] = DRM_FORMAT_RGB565,
-    [24] = DRM_FORMAT_XRGB8888,
-    [30] = DRM_FORMAT_XRGB2101010,
-    [32] = DRM_FORMAT_ARGB8888,
+static const struct {
+    CARD8 bpp;
+    uint32_t fourcc;
+} drm_fmt_by_depth[33] = {
+    [8]  = {8, DRM_FORMAT_C8},
+    [16] = {16, DRM_FORMAT_RGB565},
+    [24] = {32, DRM_FORMAT_XRGB8888},
+    [30] = {32, DRM_FORMAT_XRGB2101010},
+    [32] = {32, DRM_FORMAT_ARGB8888},
 };
 
 int
@@ -259,7 +262,11 @@ dri3_get_supported_modifiers(ScreenPtr screen, DrawablePtr drawable,
     *num_screen_modifiers = 0;
     *screen_modifiers = NULL;
 
-    if (depth > bpp || bpp >= ARRAY_SIZE(drm_fmt_by_bpp) || !drm_fmt_by_bpp[bpp])
+    if (depth >= ARRAY_SIZE(drm_fmt_by_depth))
+        return BadValue;
+
+    format = drm_fmt_by_depth[depth].fourcc;
+    if (!format || bpp != drm_fmt_by_depth[depth].bpp)
         return BadValue;
 
     if (drawable->pScreen != screen ||
@@ -271,7 +278,6 @@ dri3_get_supported_modifiers(ScreenPtr screen, DrawablePtr drawable,
         return BadMatch;
 
     info = ds->info;
-    format = drm_fmt_by_bpp[bpp];
     ret = cache_formats_and_modifiers(screen);
     if (ret != Success)
         return ret;
