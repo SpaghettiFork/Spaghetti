@@ -29,17 +29,21 @@
 
 #include <stdint.h>
 
+struct dumb_bo_handle;
 struct dumb_bo {
+    void *ptr;
+    struct dumb_bo_handle *ref;
     uint32_t handle;
     uint32_t size;
-    void *ptr;
     uint32_t pitch;
 };
 
 struct dumb_bo *dumb_bo_create(int fd, const unsigned width,
                                const unsigned height, const unsigned bpp);
+struct dumb_bo_handle *dumb_bo_import(int fd, int dma_fd, uint32_t *handle);
+struct dumb_bo *dumb_bo_from_fd(int fd, int handle, int pitch, int size);
 int dumb_bo_map(int fd, struct dumb_bo *bo);
-int dumb_bo_destroy(int fd, struct dumb_bo *bo);
-struct dumb_bo *dumb_get_bo_from_fd(int fd, int handle, int pitch, int size);
+void dumb_bo_destroy(struct dumb_bo *bo);
+void dumb_bo_unref(struct dumb_bo_handle *ref);
 
 #endif
