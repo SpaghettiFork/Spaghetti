@@ -31,6 +31,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -2595,10 +2596,11 @@ populate_format_modifiers(xf86CrtcPtr crtc, const drmModePlane *kplane,
         for (j = 0; j < fmt_mod_blob->count_modifiers; j++) {
             struct drm_format_modifier *mod = &blob_modifiers[j];
 
-            if ((i < mod->offset) || (i > mod->offset + 63))
+            if (i < mod->offset ||
+                i - mod->offset >= sizeof(mod->formats) * CHAR_BIT)
                 continue;
 
-            if (!(mod->formats & (1 << (i - mod->offset))))
+            if (!(mod->formats & (UINT64_C(1) << (i - mod->offset))))
                 continue;
 
             /* We should never arrive on this. */
