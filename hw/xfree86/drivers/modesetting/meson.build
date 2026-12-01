@@ -49,3 +49,12 @@ test('modesetting symbol test',
     xorg_symbol_test,
     args: symbol_test_args,
 )
+
+modesetting_prime_test = executable(
+    'modesetting-prime-handles-test',
+    ['dumb-bo-test.c', 'dumb_bo.c'],
+    include_directories: inc,
+    dependencies: [common_dep, libdrm_dep],
+)
+
+test('modesetting PRIME handles', modesetting_prime_test)
