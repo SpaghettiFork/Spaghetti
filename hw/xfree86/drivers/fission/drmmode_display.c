@@ -1178,8 +1178,6 @@ drmmode_crtc_flip(xf86CrtcPtr crtc, uint32_t fb_id, int x, int y,
 int
 drmmode_bo_destroy(drmmode_ptr drmmode, drmmode_bo *bo)
 {
-    int ret;
-
 #if defined(HAVE_GBM) || defined(FISSION_SOFT2D)
     if (bo->gbm && drmmode->glamor) {
         gbm_bo_destroy(bo->gbm);
@@ -1187,11 +1185,8 @@ drmmode_bo_destroy(drmmode_ptr drmmode, drmmode_bo *bo)
     }
 #endif
 
-    if (bo->dumb) {
-        ret = dumb_bo_destroy(drmmode->fd, bo->dumb);
-        if (ret == 0)
-            bo->dumb = NULL;
-    }
+    dumb_bo_destroy(bo->dumb);
+    bo->dumb = NULL;
 
     return 0;
 }
@@ -1403,13 +1398,13 @@ drmmode_SetSlaveBO(PixmapPtr ppix,
     msPixmapPrivPtr ppriv = msGetPixmapPriv(drmmode, ppix);
 
     if (fd_handle == -1) {
-        dumb_bo_destroy(drmmode->fd, ppriv->backing_bo);
+        dumb_bo_destroy(ppriv->backing_bo);
         ppriv->backing_bo = NULL;
         return TRUE;
     }
 
     ppriv->backing_bo =
-        dumb_get_bo_from_fd(drmmode->fd, fd_handle, pitch, size);
+        dumb_bo_from_fd(drmmode->fd, fd_handle, pitch, size);
     close(fd_handle);
     return ppriv->backing_bo != NULL;
 }
@@ -4952,7 +4947,7 @@ drmmode_free_bos(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
             drmmode_crtc->cursor.fb_id = 0;
         }
 
-        dumb_bo_destroy(drmmode->fd, drmmode_crtc->cursor.bo);
+        dumb_bo_destroy(drmmode_crtc->cursor.bo);
 
         drmmode_tearfree_free_crtc(crtc);
     }
@@ -4998,14 +4993,14 @@ drmmode_get_default_bpp(ScrnInfoPtr pScrn, drmmode_ptr drmmode, int *depth,
                            mode_res->min_width, mode_res->min_height, DRM_FORMAT_XRGB8888);
     if (ret) {
         *bpp = 24;
-        dumb_bo_destroy(drmmode->fd, bo);
+        dumb_bo_destroy(bo);
         goto out;
     }
 
     drmModeRmFB(drmmode->fd, fb_id);
     *bpp = 32;
 
-    dumb_bo_destroy(drmmode->fd, bo);
+    dumb_bo_destroy(bo);
  out:
     drmModeFreeResources(mode_res);
     return;
