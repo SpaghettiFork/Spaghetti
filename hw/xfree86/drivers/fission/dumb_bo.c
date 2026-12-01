@@ -29,6 +29,8 @@
 
 #include "dumb_bo.h"
 
+#include <assert.h>
+#include <stdbool.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,80 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <xf86drm.h>
+
+struct dumb_bo_handle {
+    struct dumb_bo_handle *next;
+    uint32_t handle;
+    unsigned refs;
+    int fd;
+    bool dumb;
+};
+
+static struct dumb_bo_handle *handles;
+
+static void
+add_bo_handle(struct dumb_bo_handle *ref, int fd, uint32_t handle, bool dumb)
+{
+    *ref = (struct dumb_bo_handle) {
+        .next = handles,
+        .handle = handle,
+        .refs = 1,
+        .fd = fd,
+        .dumb = dumb,
+    };
+    handles = ref;
+}
+
+struct dumb_bo_handle *
+dumb_bo_import(int fd, int dma_fd, uint32_t *handle)
+{
+    struct dumb_bo_handle *new_ref = malloc(sizeof(*new_ref));
+
+    if (!new_ref)
+        return NULL;
+    if (drmPrimeFDToHandle(fd, dma_fd, handle)) {
+        free(new_ref);
+        return NULL;
+    }
+
+    /* PRIME can return the handle already owned by an alias on this fd. */
+    for (struct dumb_bo_handle *ref = handles; ref; ref = ref->next) {
+        if (ref->fd == fd && ref->handle == *handle) {
+            ref->refs++;
+            free(new_ref);
+            return ref;
+        }
+    }
+
+    add_bo_handle(new_ref, fd, *handle, false);
+    return new_ref;
+}
+
+void
+dumb_bo_unref(struct dumb_bo_handle *ref)
+{
+    if (--ref->refs)
+        return;
+
+    struct dumb_bo_handle **link = &handles;
+
+    while (*link != ref) {
+        assert(*link);
+        link = &(*link)->next;
+    }
+
+    *link = ref->next;
+    if (ref->dumb) {
+        struct drm_mode_destroy_dumb destroy = { .handle = ref->handle };
+
+        drmIoctl(ref->fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+    } else {
+        struct drm_gem_close close = { .handle = ref->handle };
+
+        drmIoctl(ref->fd, DRM_IOCTL_GEM_CLOSE, &close);
+    }
+    free(ref);
+}
 
 struct dumb_bo *
 dumb_bo_create(int fd,
@@ -46,23 +122,24 @@ dumb_bo_create(int fd,
         .height = height,
         .bpp = bpp
     };
-    struct dumb_bo *bo;
-    int ret;
+    struct dumb_bo *bo = calloc(1, sizeof(*bo));
+    struct dumb_bo_handle *ref = malloc(sizeof(*ref));
 
-    bo = calloc(1, sizeof(*bo));
-    if (!bo)
-        return NULL;
+    if (!bo || !ref)
+        goto fail;
+    if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &arg))
+        goto fail;
 
-    ret = drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &arg);
-    if (ret)
-        goto err_free;
-
+    add_bo_handle(ref, fd, arg.handle, true);
+    bo->ref = ref;
     bo->handle = arg.handle;
     bo->size = arg.size;
     bo->pitch = arg.pitch;
 
     return bo;
- err_free:
+
+fail:
+    free(ref);
     free(bo);
     return NULL;
 }
@@ -90,37 +167,29 @@ dumb_bo_map(int fd, struct dumb_bo *bo)
     return 0;
 }
 
-int
-dumb_bo_destroy(int fd, struct dumb_bo *bo)
+void
+dumb_bo_destroy(struct dumb_bo *bo)
 {
-    struct drm_mode_destroy_dumb arg = { .handle = bo->handle };
-    int ret;
+    if (!bo)
+        return;
 
-    if (bo->ptr) {
+    if (bo->ptr)
         munmap(bo->ptr, bo->size);
-        bo->ptr = NULL;
-    }
 
-    ret = drmIoctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &arg);
-    if (ret)
-        return -errno;
-
+    dumb_bo_unref(bo->ref);
     free(bo);
-    return 0;
 }
 
 struct dumb_bo *
-dumb_get_bo_from_fd(int fd, int handle, int pitch, int size)
+dumb_bo_from_fd(int fd, int dma_fd, int pitch, int size)
 {
-    struct dumb_bo *bo;
-    int ret;
+    struct dumb_bo *bo = calloc(1, sizeof(*bo));
 
-    bo = calloc(1, sizeof(*bo));
     if (!bo)
         return NULL;
 
-    ret = drmPrimeFDToHandle(fd, handle, &bo->handle);
-    if (ret) {
+    bo->ref = dumb_bo_import(fd, dma_fd, &bo->handle);
+    if (!bo->ref) {
         free(bo);
         return NULL;
     }
