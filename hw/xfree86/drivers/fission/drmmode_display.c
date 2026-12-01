@@ -1410,11 +1410,8 @@ drmmode_SetSlaveBO(PixmapPtr ppix,
 
     ppriv->backing_bo =
         dumb_get_bo_from_fd(drmmode->fd, fd_handle, pitch, size);
-    if (!ppriv->backing_bo)
-        return FALSE;
-
     close(fd_handle);
-    return TRUE;
+    return ppriv->backing_bo != NULL;
 }
 
 static Bool
@@ -2306,39 +2303,48 @@ drmmode_set_target_scanout_pixmap_cpu(xf86CrtcPtr crtc, PixmapPtr ppix,
 {
     drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
     drmmode_ptr drmmode = drmmode_crtc->drmmode;
-    msPixmapPrivPtr ppriv;
-    void *ptr;
+    msPixmapPrivPtr ppriv = NULL;
+    DamagePtr damage = NULL;
+    void *ptr = NULL;
 
-    if (*target) {
-        ppriv = msGetPixmapPriv(drmmode, *target);
-        drmModeRmFB(drmmode->fd, ppriv->fb_id);
-        ppriv->fb_id = 0;
-        if (ppriv->secondary_damage) {
-            DamageUnregister(ppriv->secondary_damage);
-            ppriv->secondary_damage = NULL;
-        }
-        *target = NULL;
-    }
-
-    if (!ppix)
+    if (*target == ppix)
         return TRUE;
 
-    ppriv = msGetPixmapPriv(drmmode, ppix);
-    if (!ppriv->secondary_damage) {
-        ppriv->secondary_damage = DamageCreate(NULL, NULL,
-                                           DamageReportNone,
-                                           TRUE,
-                                           crtc->randr_crtc->pScreen,
-                                           NULL);
-    }
-    ptr = drmmode_map_secondary_bo(drmmode, ppriv);
-    ppix->devPrivate.ptr = ptr;
-    DamageRegister(&ppix->drawable, ppriv->secondary_damage);
+    if (ppix) {
+        ppriv = msGetPixmapPriv(drmmode, ppix);
+        if (!ppriv->backing_bo)
+            return FALSE;
 
-    if (ppriv->fb_id == 0) {
-        drmModeAddFBPixmap(drmmode, ppix, ppriv);
+        ptr = drmmode_map_secondary_bo(drmmode, ppriv);
+        if (!ptr)
+            return FALSE;
+
+        damage = DamageCreate(NULL, NULL, DamageReportNone, TRUE,
+                              crtc->randr_crtc->pScreen, NULL);
+        if (!damage)
+            return FALSE;
+        if (!ppriv->fb_id && drmModeAddFBPixmap(drmmode, ppix, ppriv)) {
+            DamageDestroy(damage);
+            return FALSE;
+        }
     }
 
+    if (*target) {
+        msPixmapPrivPtr old = msGetPixmapPriv(drmmode, *target);
+
+        drmModeRmFB(drmmode->fd, old->fb_id);
+        old->fb_id = 0;
+        if (old->secondary_damage) {
+            DamageDestroy(old->secondary_damage);
+            old->secondary_damage = NULL;
+        }
+    }
+
+    if (ppix) {
+        ppix->devPrivate.ptr = ptr;
+        ppriv->secondary_damage = damage;
+        DamageRegister(&ppix->drawable, damage);
+    }
     *target = ppix;
     return TRUE;
 }
