@@ -141,9 +141,11 @@ static drmmode_format_ptr get_format(drmmode_crtc_private_ptr drmmode_crtc,
 }
 
 static inline Bool
-drmmode_is_implicit_modifiers(drmmode_format_ptr iter, uint64_t modifier)
+drmmode_is_implicit_modifiers(drmmode_format_ptr iter,
+                              uint64_t modifier, Bool explicit_async)
 {
-    return !iter->num_modifiers || modifier == DRM_FORMAT_MOD_INVALID;
+    return !explicit_async &&
+           (!iter->num_modifiers || modifier == DRM_FORMAT_MOD_INVALID);
 }
 
 Bool
@@ -159,6 +161,7 @@ drmmode_is_format_supported(ScrnInfoPtr scrn, uint32_t format,
     for (c = 0; c < xf86_config->num_crtc; c++) {
         xf86CrtcPtr crtc = xf86_config->crtc[c];
         drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
+        Bool explicit_async = async_flip && drmmode_crtc->formats_async;
         Bool found = FALSE;
 
         if (!crtc->enabled)
@@ -173,7 +176,7 @@ drmmode_is_format_supported(ScrnInfoPtr scrn, uint32_t format,
             if (iter->format != format)
                 continue;
 
-            if (drmmode_is_implicit_modifiers(iter, modifier)) {
+            if (drmmode_is_implicit_modifiers(iter, modifier, explicit_async)) {
                 found = TRUE;
                 break;
             }
