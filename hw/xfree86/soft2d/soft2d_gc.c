@@ -67,6 +67,56 @@ soft2d_copy_area(DrawablePtr pSrc, DrawablePtr pDst, GCPtr pGC,
     return exposed;
 }
 
+static RegionPtr
+soft2d_copy_plane(DrawablePtr src, DrawablePtr dst, GCPtr gc,
+                  int srcx, int srcy, int width, int height,
+                  int dstx, int dsty, unsigned long plane)
+{
+    struct soft2d_access access = { 0 };
+    RegionPtr exposed;
+
+    soft2d_add_access(&access, src, SOFT2D_READ);
+    soft2d_add_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return NULL;
+
+    exposed = fbCopyPlane(src, dst, gc, srcx, srcy, width, height, dstx, dsty, plane);
+    soft2d_end_access(&access);
+    return exposed;
+}
+
+static void
+soft2d_put_image(DrawablePtr dst, GCPtr gc, int depth, int x, int y,
+                  int width, int height, int left_pad, int format, char *pixels)
+{
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    fbPutImage(dst, gc, depth, x, y, width, height, left_pad, format, pixels);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_poly_fill_rect(DrawablePtr dst, GCPtr gc, int count, xRectangle *rects)
+{
+    struct soft2d_access access = { 0 };
+
+    if (gc->fillStyle == FillTiled && !gc->tileIsPixel)
+        soft2d_add_access(&access, &gc->tile.pixmap->drawable, SOFT2D_READ);
+    else if ((gc->fillStyle == FillStippled ||
+              gc->fillStyle == FillOpaqueStippled) && gc->stipple)
+        soft2d_add_access(&access, &gc->stipple->drawable, SOFT2D_READ);
+    soft2d_add_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    fbPolyFillRect(dst, gc, count, rects);
+    soft2d_end_access(&access);
+}
+
 static void
 soft2d_get_image(DrawablePtr pDrawable, int x, int y, int w, int h,
                  unsigned int format, unsigned long planeMask, char *d)
@@ -86,6 +136,28 @@ soft2d_get_image(DrawablePtr pDrawable, int x, int y, int w, int h,
     }
 
     spriv->saved_GetImage(pDrawable, x, y, w, h, format, planeMask, d);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_get_spans(DrawablePtr drawable, int max_width, DDXPointPtr points,
+                  int *widths, int count, char *pixels)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(drawable->pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_access(&access, drawable, SOFT2D_READ);
+    if (!soft2d_begin_access(&access)) {
+        for (int i = 0; i < count; i++) {
+            size_t stride = PixmapBytePad(widths[i], drawable->depth);
+
+            memset(pixels, 0, stride);
+            pixels += stride;
+        }
+        return;
+    }
+
+    spriv->saved_GetSpans(drawable, max_width, points, widths, count, pixels);
     soft2d_end_access(&access);
 }
 
@@ -119,6 +191,85 @@ soft2d_composite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst,
 
     spriv->saved_Composite(op, pSrc, pMask, pDst, xSrc, ySrc,
                            xMask, yMask, xDst, yDst, width, height);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_composite_rects(CARD8 op, PicturePtr dst, xRenderColor *color,
+                       int count, xRectangle *rects)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(dst->pDrawable->pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_picture_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    spriv->saved_CompositeRects(op, dst, color, count, rects);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_glyphs(CARD8 op, PicturePtr src, PicturePtr dst, PictFormatPtr mask_format,
+              INT16 x, INT16 y, int count, GlyphListPtr lists, GlyphPtr *glyphs)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(dst->pDrawable->pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_picture_access(&access, src, SOFT2D_READ);
+    soft2d_add_picture_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    spriv->saved_Glyphs(op, src, dst, mask_format, x, y, count, lists, glyphs);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_trapezoids(CARD8 op, PicturePtr src, PicturePtr dst,
+                  PictFormatPtr mask_format, INT16 x, INT16 y,
+                  int count, xTrapezoid *traps)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(dst->pDrawable->pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_picture_access(&access, src, SOFT2D_READ);
+    soft2d_add_picture_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    spriv->saved_Trapezoids(op, src, dst, mask_format, x, y, count, traps);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_triangles(CARD8 op, PicturePtr src, PicturePtr dst,
+                  PictFormatPtr mask_format, INT16 x, INT16 y,
+                  int count, xTriangle *triangles)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(dst->pDrawable->pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_picture_access(&access, src, SOFT2D_READ);
+    soft2d_add_picture_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    spriv->saved_Triangles(op, src, dst, mask_format, x, y, count, triangles);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_add_traps(PicturePtr dst, INT16 x, INT16 y, int count, xTrap *traps)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(dst->pDrawable->pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_picture_access(&access, dst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    spriv->saved_AddTraps(dst, x, y, count, traps);
     soft2d_end_access(&access);
 }
 
@@ -158,7 +309,13 @@ soft2d_gc_close_screen(ScreenPtr screen)
     PictureScreenPtr ps = GetPictureScreenIfSet(screen);
 
     ps->Composite = spriv->saved_Composite;
+    ps->CompositeRects = spriv->saved_CompositeRects;
+    ps->Glyphs = spriv->saved_Glyphs;
+    ps->Trapezoids = spriv->saved_Trapezoids;
+    ps->Triangles = spriv->saved_Triangles;
+    ps->AddTraps = spriv->saved_AddTraps;
     screen->GetImage = spriv->saved_GetImage;
+    screen->GetSpans = spriv->saved_GetSpans;
     screen->CreateGC = spriv->saved_CreateGC;
     screen->CloseScreen = spriv->saved_GCCloseScreen;
 
@@ -171,7 +328,7 @@ soft2d_init_gc(ScreenPtr screen)
     struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(screen);
     PictureScreenPtr ps = GetPictureScreenIfSet(screen);
 
-    if (!spriv)
+    if (!spriv || !ps)
         return FALSE;
 
     spriv->saved_CreateGC = screen->CreateGC;
@@ -179,12 +336,27 @@ soft2d_init_gc(ScreenPtr screen)
 
     soft2dGCOps = fbGCOps;
     soft2dGCOps.CopyArea = soft2d_copy_area;
+    soft2dGCOps.CopyPlane = soft2d_copy_plane;
+    soft2dGCOps.PutImage = soft2d_put_image;
+    soft2dGCOps.PolyFillRect = soft2d_poly_fill_rect;
 
     spriv->saved_GetImage = screen->GetImage;
     screen->GetImage = soft2d_get_image;
+    spriv->saved_GetSpans = screen->GetSpans;
+    screen->GetSpans = soft2d_get_spans;
 
     spriv->saved_Composite = ps->Composite;
     ps->Composite = soft2d_composite;
+    spriv->saved_CompositeRects = ps->CompositeRects;
+    ps->CompositeRects = soft2d_composite_rects;
+    spriv->saved_Glyphs = ps->Glyphs;
+    ps->Glyphs = soft2d_glyphs;
+    spriv->saved_Trapezoids = ps->Trapezoids;
+    ps->Trapezoids = soft2d_trapezoids;
+    spriv->saved_Triangles = ps->Triangles;
+    ps->Triangles = soft2d_triangles;
+    spriv->saved_AddTraps = ps->AddTraps;
+    ps->AddTraps = soft2d_add_traps;
 
     spriv->saved_GCCloseScreen = screen->CloseScreen;
     screen->CloseScreen = soft2d_gc_close_screen;

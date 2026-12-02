@@ -73,7 +73,13 @@ struct soft2d_screen_priv {
     CloseScreenProcPtr   saved_CloseScreen;
     CloseScreenProcPtr   saved_GCCloseScreen;
     GetImageProcPtr      saved_GetImage;
+    GetSpansProcPtr      saved_GetSpans;
     CompositeProcPtr     saved_Composite;
+    CompositeRectsProcPtr saved_CompositeRects;
+    GlyphsProcPtr        saved_Glyphs;
+    TrapezoidsProcPtr    saved_Trapezoids;
+    TrianglesProcPtr     saved_Triangles;
+    AddTrapsProcPtr      saved_AddTraps;
 #ifdef XSYNC
     SyncScreenFuncsRec   saved_sync_funcs;
 #endif
