@@ -489,7 +489,10 @@ soft2d_fds_from_pixmap(ScreenPtr screen, PixmapPtr pixmap, int *fds,
     ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
     struct soft2d_pixmap_priv * ppriv;
     struct gbm_bo *bo;
-    int num = 0, i;
+    int num, i;
+#ifndef GBM_BO_FD_FOR_PLANE
+    int32_t first_handle;
+#endif
 
     if (!soft2d_pixmap_make_exportable(pixmap, TRUE))
         return 0;
@@ -507,13 +510,38 @@ soft2d_fds_from_pixmap(ScreenPtr screen, PixmapPtr pixmap, int *fds,
     }
 
     num = gbm_bo_get_plane_count(bo);
+    if (num < 1 || num > GBM_MAX_PLANES)
+        return 0;
+
+#ifndef GBM_BO_FD_FOR_PLANE
+    first_handle = gbm_bo_get_handle_for_plane(bo, 0).s32;
+#endif
     for (i = 0; i < num; i++) {
+#ifdef GBM_BO_FD_FOR_PLANE
+        fds[i] = gbm_bo_get_fd_for_plane(bo, i);
+#else
+        /* The primary FD can describe other planes that share its handle. */
+        if (i > 0) {
+            int32_t handle = gbm_bo_get_handle_for_plane(bo, i).s32;
+
+            if (first_handle == -1 || handle != first_handle)
+                goto fail;
+        }
         fds[i] = gbm_bo_get_fd(bo);
+#endif
+        if (fds[i] < 0)
+            goto fail;
+
         strides[i] = gbm_bo_get_stride_for_plane(bo, i);
         offsets[i] = gbm_bo_get_offset(bo, i);
     }
     *modifier = gbm_bo_get_modifier(bo);
     return num;
+
+fail:
+    while (i > 0)
+        close(fds[--i]);
+    return 0;
 }
 
 int
