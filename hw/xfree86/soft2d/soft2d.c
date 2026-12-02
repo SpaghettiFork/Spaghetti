@@ -65,7 +65,7 @@ soft2d_pixmap_map_bo(struct soft2d_pixmap_priv *ppriv, struct gbm_bo *bo)
         goto fail;
 
     size = lseek(fd, 0, SEEK_END);
-    if (size == (size_t) -1) {
+    if (size < 0 || (uint64_t) size > SIZE_MAX) {
         close(fd);
         goto fail;
     }
@@ -123,6 +123,8 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
     }
 
     exported = fbCreatePixmap(screen, 0, 0, pixmap->drawable.depth, 0);
+    if (!exported)
+        return FALSE;
     exported_priv = soft2dGetPixmapPriv(exported);
 
     if (mods) {
@@ -369,7 +371,12 @@ soft2d_pixmap_from_fds(ScreenPtr screen, CARD8 num, const int *fds,
     Bool ret = FALSE;
     int i;
 
+    if (num > GBM_MAX_PLANES)
+        return NULL;
+
     pixmap = fbCreatePixmap(screen, 0, 0, depth, 0);
+    if (!pixmap)
+        return NULL;
 
     if (modifier != DRM_FORMAT_MOD_INVALID) {
         struct gbm_import_fd_modifier_data import = {0};
