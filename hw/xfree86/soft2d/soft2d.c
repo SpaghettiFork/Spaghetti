@@ -444,12 +444,9 @@ soft2d_pixmap_from_fds(ScreenPtr screen, CARD8 num, const int *fds,
                                               strides[0], depth, bpp);
     }
 
-    if (!screen->SetSharedPixmapBacking(pixmap, (void *)(intptr_t)fds[0]))
-        ret = FALSE;
-
 map_fail:
     if (ret == FALSE) {
-        fbDestroyPixmap(pixmap);
+        screen->DestroyPixmap(pixmap);
         return NULL;
     }
 
