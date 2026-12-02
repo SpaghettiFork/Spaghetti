@@ -56,6 +56,8 @@ struct soft2d_pixmap_priv {
     size_t bo_map_size;
     void *bo_map;
     Bool use_modifiers;
+    int dma_buf_fd;
+    struct stat dma_buf_stat;
 };
 
 struct soft2d_screen_priv {

@@ -54,6 +54,17 @@ static Bool soft2d_modifiers_get(ScreenPtr screen, uint32_t format,
                                    uint32_t *num, uint64_t **modifiers);
 static Bool soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods);
 
+static void
+soft2d_release_backing(struct soft2d_pixmap_priv *priv)
+{
+    if (priv->bo_map_size) {
+        munmap(priv->bo_map, priv->bo_map_size);
+        close(priv->dma_buf_fd);
+    }
+    if (priv->bo)
+        gbm_bo_destroy(priv->bo);
+}
+
 static Bool
 soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
                   uint32_t stride, uint32_t offset)
@@ -62,6 +73,7 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
     struct soft2d_pixmap_priv *priv = soft2dGetPixmapPriv(pixmap);
     unsigned int row_size;
     uint64_t end;
+    struct stat st;
     off_t size;
     void *base;
     int fd;
@@ -86,26 +98,32 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
         return FALSE;
 
     size = lseek(fd, 0, SEEK_END);
-    if (size < 0 || (uint64_t) size > SIZE_MAX || end > (uint64_t) size) {
+    if (size < 0 || (uint64_t) size > SIZE_MAX || end > (uint64_t) size ||
+        fstat(fd, &st) < 0) {
         close(fd);
         return FALSE;
     }
 
     base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (base == MAP_FAILED)
+    if (base == MAP_FAILED) {
+        close(fd);
         return FALSE;
+    }
 
     if (!screen->ModifyPixmapHeader(pixmap, width, height, 0, 0,
                                     stride, (char *) base + offset)) {
         munmap(base, size);
+        close(fd);
         return FALSE;
-    } else {
-        priv->bo = bo;
-        priv->bo_map = base;
-        priv->bo_map_size = size;
-        return TRUE;
     }
+
+    soft2d_release_backing(priv);
+    priv->bo = bo;
+    priv->bo_map = base;
+    priv->bo_map_size = size;
+    priv->dma_buf_fd = fd;
+    priv->dma_buf_stat = st;
+    return TRUE;
 }
 
 static Bool
@@ -185,23 +203,24 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
     baddr = exported->devPrivate.ptr;
 
     sgc = GetScratchGC(pixmap->drawable.depth, screen);
-    ValidateGC(&pixmap->drawable, sgc);
+    if (!sgc)
+        goto map_fail;
+    ValidateGC(&exported->drawable, sgc);
     sgc->ops->CopyArea(&pixmap->drawable, &exported->drawable, sgc, 0, 0,
                        pixmap->drawable.width, pixmap->drawable.height, 0, 0);
     FreeScratchGC(sgc);
 
-    /* swap gbm_bo, data, etc */
+    if (!screen->ModifyPixmapHeader(pixmap, pixmap->drawable.width,
+                                    pixmap->drawable.height, 0, 0,
+                                    exported->devKind, baddr))
+        goto map_fail;
+
     soft2d_buffers_exchange(pixmap, exported);
-
-    screen->ModifyPixmapHeader(pixmap, pixmap->drawable.width,
-                               pixmap->drawable.height, 0, 0,
-                               exported->devKind, baddr);
-
-    fbDestroyPixmap(exported);
+    soft2d_destroy_pixmap(exported);
     return TRUE;
 
 map_fail:
-    fbDestroyPixmap(exported);
+    soft2d_destroy_pixmap(exported);
     return FALSE;
 }
 
@@ -577,11 +596,8 @@ soft2d_destroy_pixmap(PixmapPtr pixmap)
     if (pixmap->refcnt == 1) {
         struct soft2d_pixmap_priv * ppriv = soft2dGetPixmapPriv(pixmap);
 
-        if (ppriv && ppriv->bo) {
-            if (ppriv->bo_map)
-                munmap(ppriv->bo_map, ppriv->bo_map_size);
-            gbm_bo_destroy(ppriv->bo);
-        }
+        if (ppriv)
+            soft2d_release_backing(ppriv);
     }
 
     fbDestroyPixmap(pixmap);
@@ -652,10 +668,7 @@ soft2d_buffers_exchange(PixmapPtr front, PixmapPtr back)
     fpriv = soft2dGetPixmapPriv(front);
     bpriv = soft2dGetPixmapPriv(back);
 
-    XORG_EXCHANGE(fpriv->use_modifiers, bpriv->use_modifiers)
-    XORG_EXCHANGE(fpriv->bo,            bpriv->bo)
-    XORG_EXCHANGE(fpriv->bo_map,        bpriv->bo_map)
-    XORG_EXCHANGE(fpriv->bo_map_size,   bpriv->bo_map_size)
+    XORG_EXCHANGE(*fpriv, *bpriv)
 }
 
 static Bool
