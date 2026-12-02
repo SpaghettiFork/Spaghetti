@@ -94,23 +94,44 @@ soft2d_sync_buffer(const struct soft2d_access_buffer *buffer, Bool end)
 }
 
 static Bool
-soft2d_wait_buffer(const struct soft2d_access_buffer *buffer, CARD32 start)
+soft2d_wait_buffers(struct pollfd *fds, unsigned count)
 {
-    struct pollfd pfd = {
-        .fd = buffer->priv->dma_buf_fd,
-        .events = (buffer->mode & SOFT2D_WRITE) ? POLLOUT : POLLIN,
-    };
-    CARD32 elapsed;
-    int ret;
+    CARD32 start;
+    unsigned pending = count;
 
-    do {
-        elapsed = GetTimeInMillis() - start;
-        ret = xserver_poll(&pfd, 1, elapsed < SOFT2D_WAIT_MS ?
-                           SOFT2D_WAIT_MS - elapsed : 0);
-    } while (ret < 0 && errno == EINTR && elapsed < SOFT2D_WAIT_MS);
+    if (!count)
+        return TRUE;
 
-    return ret > 0 && (pfd.revents & pfd.events) &&
-        !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL));
+    start = GetTimeInMillis();
+    while (pending) {
+        CARD32 elapsed = GetTimeInMillis() - start;
+        int timeout = elapsed < SOFT2D_WAIT_MS ? SOFT2D_WAIT_MS - elapsed : 0;
+        int ret = xserver_poll(fds, count, timeout);
+        unsigned ready = 0;
+
+        if (ret < 0 && errno == EINTR && timeout > 0)
+            continue;
+        if (ret <= 0)
+            return FALSE;
+
+        for (unsigned i = 0; i < count; i++) {
+            if (fds[i].fd < 0)
+                continue;
+            if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL))
+                return FALSE;
+            if (!(fds[i].revents & fds[i].events))
+                continue;
+
+            fds[i].fd = -1;
+            ready++;
+        }
+
+        if (!ready)
+            return FALSE;
+        pending -= ready;
+    }
+
+    return TRUE;
 }
 
 static enum soft2d_access_mode
@@ -134,29 +155,41 @@ soft2d_begin_access(struct soft2d_access *access)
 {
     if (access->count)
     {
-        CARD32 start = GetTimeInMillis();
+        struct pollfd fds[SOFT2D_MAX_ACCESS_BUFFERS];
+        struct soft2d_access_buffer *buffers[SOFT2D_MAX_ACCESS_BUFFERS];
+        unsigned count = 0;
 
-        access->previous = active_access;
         for (unsigned i = 0; i < access->count; i++) {
             struct soft2d_access_buffer *buffer = &access->buffers[i];
             enum soft2d_access_mode active_mode = soft2d_active_mode(buffer);
 
             if (active_mode) {
-                if ((active_mode & buffer->mode) == buffer->mode)
-                    continue;
-            }
-            else if (soft2d_wait_buffer(buffer, start) &&
-                    soft2d_sync_buffer(buffer, FALSE) == 0) {
-                buffer->started = TRUE;
+                if ((active_mode & buffer->mode) != buffer->mode)
+                    return FALSE;
                 continue;
             }
 
-            active_access = access;
-            soft2d_end_access(access);
-            return FALSE;
+            fds[count] = (struct pollfd) {
+                .fd = buffer->priv->dma_buf_fd,
+                .events = (buffer->mode & SOFT2D_WRITE) ? POLLOUT : POLLIN,
+            };
+            buffers[count++] = buffer;
         }
 
+        if (!soft2d_wait_buffers(fds, count))
+            return FALSE;
+
+        access->previous = active_access;
         active_access = access;
+        for (unsigned i = 0; i < count; i++) {
+            struct soft2d_access_buffer *buffer = buffers[i];
+
+            if (soft2d_sync_buffer(buffer, FALSE) != 0) {
+                soft2d_end_access(access);
+                return FALSE;
+            }
+            buffer->started = TRUE;
+        }
     }
     return TRUE;
 }

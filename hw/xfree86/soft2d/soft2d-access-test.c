@@ -24,14 +24,16 @@ enum {
     SOURCE_FD = 10,
     ALIAS_FD,
     DESTINATION_FD,
+    FENCE_WAIT_MS = 1000,
 };
 
 struct poll_call {
-    int fd;
-    short events;
-    short revents;
+    struct pollfd fds[2];
+    nfds_t count;
+    int timeout;
     int result;
     int error;
+    CARD32 elapsed;
 };
 
 struct sync_call {
@@ -62,10 +64,14 @@ int
 __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
 {
     REQUIRE(polls_left > 0);
-    REQUIRE(count == 1 && timeout >= 0);
-    REQUIRE(fds[0].fd == poll_calls->fd);
-    REQUIRE(fds[0].events == poll_calls->events);
-    fds[0].revents = poll_calls->revents;
+    REQUIRE(count == poll_calls->count);
+    REQUIRE(timeout == poll_calls->timeout);
+    for (nfds_t i = 0; i < count; i++) {
+        REQUIRE(fds[i].fd == poll_calls->fds[i].fd);
+        REQUIRE(fds[i].events == poll_calls->fds[i].events);
+        fds[i].revents = poll_calls->fds[i].revents;
+    }
+    now += poll_calls->elapsed;
     errno = poll_calls->error;
     polls_left--;
     return (poll_calls++)->result;
@@ -130,7 +136,12 @@ static void
 test_aliases_and_nested_access(void)
 {
     const struct poll_call polls[] = {
-        { SOURCE_FD, POLLOUT, POLLOUT, 1, 0 },
+        {
+            .fds = { { SOURCE_FD, POLLOUT, POLLOUT } },
+            .count = 1,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 1,
+        },
     };
     const struct sync_call syncs[] = {
         { SOURCE_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, EAGAIN },
@@ -158,34 +169,63 @@ test_aliases_and_nested_access(void)
 }
 
 static void
-test_timeout_unwinds(void)
+test_partial_readiness_and_timeout(void)
 {
     const struct poll_call polls[] = {
-        { SOURCE_FD, POLLIN, 0, -1, EINTR },
-        { SOURCE_FD, POLLIN, POLLIN, 1, 0 },
-        { DESTINATION_FD, POLLOUT, 0, 0, 0 },
-        { DESTINATION_FD, POLLOUT, POLLOUT, 1, 0 },
+        {
+            .fds = { { SOURCE_FD, POLLIN, 0 }, { DESTINATION_FD, POLLOUT, 0 } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = -1,
+            .error = EINTR,
+        },
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN }, { DESTINATION_FD, POLLOUT, 0 } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 2,
+            .result = 1,
+            .elapsed = FENCE_WAIT_MS,
+        },
+        {
+            .fds = { { -1, POLLIN, 0 }, { DESTINATION_FD, POLLOUT, 0 } },
+            .count = 2,
+            .timeout = 0,
+            .result = 0,
+        },
+        {
+            .fds = { { SOURCE_FD, POLLIN, 0 }, { DESTINATION_FD, POLLOUT, POLLOUT } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 1,
+            .elapsed = FENCE_WAIT_MS,
+        },
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN }, { -1, POLLOUT, 0 } },
+            .count = 2,
+            .timeout = 0,
+            .result = 1,
+        },
     };
     const struct sync_call syncs[] = {
         { SOURCE_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, 0 },
-        { SOURCE_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ, 0 },
         { DESTINATION_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, 0 },
         { DESTINATION_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW, 0 },
+        { SOURCE_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ, 0 },
     };
-    struct soft2d_access failed = { 0 }, retry = { 0 };
+    struct soft2d_access access = { 0 };
 
     poll_calls = polls;
     polls_left = ARRAY_SIZE(polls);
     sync_calls = syncs;
     syncs_left = ARRAY_SIZE(syncs);
 
-    soft2d_add_access(&failed, &source.drawable, SOFT2D_READ);
-    soft2d_add_access(&failed, &destination.drawable, SOFT2D_READ_WRITE);
-    REQUIRE(!soft2d_begin_access(&failed));
+    soft2d_add_access(&access, &source.drawable, SOFT2D_READ);
+    soft2d_add_access(&access, &destination.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(!soft2d_begin_access(&access));
+    REQUIRE(syncs_left == ARRAY_SIZE(syncs));
 
-    soft2d_add_access(&retry, &destination.drawable, SOFT2D_READ_WRITE);
-    REQUIRE(soft2d_begin_access(&retry));
-    REQUIRE(soft2d_end_access(&retry));
+    REQUIRE(soft2d_begin_access(&access));
+    REQUIRE(soft2d_end_access(&access));
     REQUIRE(!polls_left && !syncs_left);
 }
 
@@ -193,11 +233,24 @@ static void
 test_hard_errors(void)
 {
     const struct poll_call polls[] = {
-        { SOURCE_FD, POLLIN, POLLIN | POLLERR, 1, 0 },
-        { SOURCE_FD, POLLIN, POLLIN, 1, 0 },
-        { DESTINATION_FD, POLLOUT, POLLOUT, 1, 0 },
-        { SOURCE_FD, POLLIN, POLLIN, 1, 0 },
-        { DESTINATION_FD, POLLOUT, POLLOUT, 1, 0 },
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN }, { DESTINATION_FD, POLLOUT, POLLERR } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 2,
+        },
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN }, { DESTINATION_FD, POLLOUT, POLLOUT } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 2,
+        },
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN }, { DESTINATION_FD, POLLOUT, POLLOUT } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 2,
+        },
     };
     const struct sync_call syncs[] = {
         { SOURCE_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, 0 },
@@ -228,7 +281,7 @@ int
 main(void)
 {
     test_aliases_and_nested_access();
-    test_timeout_unwinds();
+    test_partial_readiness_and_timeout();
     test_hard_errors();
     return EXIT_SUCCESS;
 }
