@@ -137,6 +137,8 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
     PixmapPtr exported;
     void *baddr;
     GCPtr sgc;
+    struct soft2d_access access = { 0 };
+    Bool copied;
 
     pixmap_priv = soft2dGetPixmapPriv(pixmap);
 
@@ -206,9 +208,17 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
     if (!sgc)
         goto map_fail;
     ValidateGC(&exported->drawable, sgc);
-    sgc->ops->CopyArea(&pixmap->drawable, &exported->drawable, sgc, 0, 0,
-                       pixmap->drawable.width, pixmap->drawable.height, 0, 0);
+    soft2d_add_access(&access, &pixmap->drawable, SOFT2D_READ);
+    soft2d_add_access(&access, &exported->drawable, SOFT2D_READ_WRITE);
+    copied = soft2d_begin_access(&access);
+    if (copied) {
+        fbCopyArea(&pixmap->drawable, &exported->drawable, sgc, 0, 0,
+                   pixmap->drawable.width, pixmap->drawable.height, 0, 0);
+        copied = soft2d_end_access(&access);
+    }
     FreeScratchGC(sgc);
+    if (!copied)
+        goto map_fail;
 
     if (!screen->ModifyPixmapHeader(pixmap, pixmap->drawable.width,
                                     pixmap->drawable.height, 0, 0,

@@ -87,8 +87,35 @@ extern DevPrivateKeyRec soft2d_screen_private_key;
 #define soft2dGetScreenPriv(s) \
     ((struct soft2d_screen_priv *)dixLookupPrivate(&(s)->devPrivates, &soft2d_screen_private_key))
 
+enum soft2d_access_mode {
+    SOFT2D_READ = 1 << 0,
+    SOFT2D_WRITE = 1 << 1,
+    SOFT2D_READ_WRITE = SOFT2D_READ | SOFT2D_WRITE,
+};
+
+struct soft2d_access_buffer {
+    struct soft2d_pixmap_priv *priv;
+    enum soft2d_access_mode mode;
+    Bool started;
+};
+
+#define SOFT2D_MAX_ACCESS_BUFFERS 6
+
+struct soft2d_access {
+    struct soft2d_access *previous;
+    unsigned count;
+    struct soft2d_access_buffer buffers[SOFT2D_MAX_ACCESS_BUFFERS];
+};
+
 void
-soft2d_wait_on_pixmap(PixmapPtr pixmap);
+soft2d_add_access(struct soft2d_access *access, DrawablePtr drawable,
+                  enum soft2d_access_mode mode);
+
+Bool
+soft2d_begin_access(struct soft2d_access *access);
+
+Bool
+soft2d_end_access(struct soft2d_access *access);
 
 Bool
 soft2d_init_gc(ScreenPtr screen);
