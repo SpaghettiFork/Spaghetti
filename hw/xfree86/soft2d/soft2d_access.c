@@ -132,29 +132,32 @@ soft2d_active_mode(const struct soft2d_access_buffer *buffer)
 Bool
 soft2d_begin_access(struct soft2d_access *access)
 {
-    CARD32 start = access->count ? GetTimeInMillis() : 0;
+    if (access->count)
+    {
+        CARD32 start = GetTimeInMillis();
 
-    access->previous = active_access;
-    for (unsigned i = 0; i < access->count; i++) {
-        struct soft2d_access_buffer *buffer = &access->buffers[i];
-        enum soft2d_access_mode active_mode = soft2d_active_mode(buffer);
+        access->previous = active_access;
+        for (unsigned i = 0; i < access->count; i++) {
+            struct soft2d_access_buffer *buffer = &access->buffers[i];
+            enum soft2d_access_mode active_mode = soft2d_active_mode(buffer);
 
-        if (active_mode) {
-            if ((active_mode & buffer->mode) == buffer->mode)
+            if (active_mode) {
+                if ((active_mode & buffer->mode) == buffer->mode)
+                    continue;
+            }
+            else if (soft2d_wait_buffer(buffer, start) &&
+                    soft2d_sync_buffer(buffer, FALSE) == 0) {
+                buffer->started = TRUE;
                 continue;
-        }
-        else if (soft2d_wait_buffer(buffer, start) &&
-                 soft2d_sync_buffer(buffer, FALSE) == 0) {
-            buffer->started = TRUE;
-            continue;
+            }
+
+            active_access = access;
+            soft2d_end_access(access);
+            return FALSE;
         }
 
         active_access = access;
-        soft2d_end_access(access);
-        return FALSE;
     }
-
-    active_access = access;
     return TRUE;
 }
 
@@ -162,6 +165,9 @@ Bool
 soft2d_end_access(struct soft2d_access *access)
 {
     Bool success = TRUE;
+
+    if (!access->count)
+        return TRUE;
 
     assert(active_access == access);
     for (unsigned i = access->count; i > 0; i--) {
