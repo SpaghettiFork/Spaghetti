@@ -30,6 +30,20 @@
 
 #include "soft2d_priv.h"
 
+/* The mi drawing operations reach these fb primitives through the GC ops. */
+#define SOFT2D_DRAW(name, fb_draw, patterned, parameters, arguments) \
+    static void soft2d_##name parameters \
+    { \
+        struct soft2d_access access = { 0 }; \
+        if (patterned) \
+            soft2d_add_pattern_access(&access, gc); \
+        soft2d_add_access(&access, dst, SOFT2D_READ_WRITE); \
+        if (!soft2d_begin_access(&access)) \
+            return; \
+        fb_draw arguments; \
+        soft2d_end_access(&access); \
+    }
+
 DevPrivateKeyRec soft2d_pixmap_private_key;
 DevPrivateKeyRec soft2d_screen_private_key;
 
@@ -111,20 +125,70 @@ soft2d_put_image(DrawablePtr dst, GCPtr gc, int depth, int x, int y,
 }
 
 static void
-soft2d_poly_fill_rect(DrawablePtr dst, GCPtr gc, int count, xRectangle *rects)
+soft2d_add_pattern_access(struct soft2d_access *access, GCPtr gc)
+{
+    if (gc->fillStyle == FillTiled && !gc->tileIsPixel)
+        soft2d_add_access(access, &gc->tile.pixmap->drawable, SOFT2D_READ);
+    else if ((gc->fillStyle == FillStippled ||
+              gc->fillStyle == FillOpaqueStippled) && gc->stipple)
+        soft2d_add_access(access, &gc->stipple->drawable, SOFT2D_READ);
+}
+
+SOFT2D_DRAW(fill_spans, fbFillSpans, TRUE,
+            (DrawablePtr dst, GCPtr gc, int count, DDXPointPtr points,
+             int *widths, int sorted),
+            (dst, gc, count, points, widths, sorted))
+
+SOFT2D_DRAW(set_spans, fbSetSpans, FALSE,
+            (DrawablePtr dst, GCPtr gc, char *pixels, DDXPointPtr points,
+             int *widths, int count, int sorted),
+            (dst, gc, pixels, points, widths, count, sorted))
+
+SOFT2D_DRAW(poly_point, fbPolyPoint, FALSE,
+            (DrawablePtr dst, GCPtr gc, int mode, int count, xPoint *points),
+            (dst, gc, mode, count, points))
+
+SOFT2D_DRAW(poly_line, fbPolyLine, TRUE,
+            (DrawablePtr dst, GCPtr gc, int mode, int count, DDXPointPtr points),
+            (dst, gc, mode, count, points))
+
+SOFT2D_DRAW(poly_segment, fbPolySegment, TRUE,
+            (DrawablePtr dst, GCPtr gc, int count, xSegment *segments),
+            (dst, gc, count, segments))
+
+SOFT2D_DRAW(poly_arc, fbPolyArc, TRUE,
+            (DrawablePtr dst, GCPtr gc, int count, xArc *arcs),
+            (dst, gc, count, arcs))
+
+SOFT2D_DRAW(poly_fill_rect, fbPolyFillRect, TRUE,
+            (DrawablePtr dst, GCPtr gc, int count, xRectangle *rects),
+            (dst, gc, count, rects))
+
+SOFT2D_DRAW(image_glyph_blt, fbImageGlyphBlt, FALSE,
+            (DrawablePtr dst, GCPtr gc, int x, int y, unsigned int count,
+             CharInfoPtr *glyphs, void *glyph_base),
+            (dst, gc, x, y, count, glyphs, glyph_base))
+
+SOFT2D_DRAW(poly_glyph_blt, fbPolyGlyphBlt, TRUE,
+            (DrawablePtr dst, GCPtr gc, int x, int y, unsigned int count,
+             CharInfoPtr *glyphs, void *glyph_base),
+            (dst, gc, x, y, count, glyphs, glyph_base))
+
+#undef SOFT2D_DRAW
+
+static void
+soft2d_push_pixels(GCPtr gc, PixmapPtr bitmap, DrawablePtr dst,
+                   int width, int height, int x, int y)
 {
     struct soft2d_access access = { 0 };
 
-    if (gc->fillStyle == FillTiled && !gc->tileIsPixel)
-        soft2d_add_access(&access, &gc->tile.pixmap->drawable, SOFT2D_READ);
-    else if ((gc->fillStyle == FillStippled ||
-              gc->fillStyle == FillOpaqueStippled) && gc->stipple)
-        soft2d_add_access(&access, &gc->stipple->drawable, SOFT2D_READ);
+    soft2d_add_pattern_access(&access, gc);
+    soft2d_add_access(&access, &bitmap->drawable, SOFT2D_READ);
     soft2d_add_access(&access, dst, SOFT2D_READ_WRITE);
     if (!soft2d_begin_access(&access))
         return;
 
-    fbPolyFillRect(dst, gc, count, rects);
+    fbPushPixels(gc, bitmap, dst, width, height, x, y);
     soft2d_end_access(&access);
 }
 
@@ -169,6 +233,20 @@ soft2d_get_spans(DrawablePtr drawable, int max_width, DDXPointPtr points,
     }
 
     spriv->saved_GetSpans(drawable, max_width, points, widths, count, pixels);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_copy_window(WindowPtr window, DDXPointRec old_origin, RegionPtr source)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(window->drawable.pScreen);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_access(&access, &window->drawable, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
+
+    spriv->saved_CopyWindow(window, old_origin, source);
     soft2d_end_access(&access);
 }
 
@@ -337,6 +415,7 @@ soft2d_gc_close_screen(ScreenPtr screen)
     ps->AddTraps = spriv->saved_AddTraps;
     screen->GetImage = spriv->saved_GetImage;
     screen->GetSpans = spriv->saved_GetSpans;
+    screen->CopyWindow = spriv->saved_CopyWindow;
     screen->CreateGC = spriv->saved_CreateGC;
     screen->CloseScreen = spriv->saved_GCCloseScreen;
 
@@ -359,12 +438,23 @@ soft2d_init_gc(ScreenPtr screen)
     soft2dGCOps.CopyArea = soft2d_copy_area;
     soft2dGCOps.CopyPlane = soft2d_copy_plane;
     soft2dGCOps.PutImage = soft2d_put_image;
+    soft2dGCOps.FillSpans = soft2d_fill_spans;
+    soft2dGCOps.SetSpans = soft2d_set_spans;
+    soft2dGCOps.PolyPoint = soft2d_poly_point;
+    soft2dGCOps.Polylines = soft2d_poly_line;
+    soft2dGCOps.PolySegment = soft2d_poly_segment;
+    soft2dGCOps.PolyArc = soft2d_poly_arc;
     soft2dGCOps.PolyFillRect = soft2d_poly_fill_rect;
+    soft2dGCOps.ImageGlyphBlt = soft2d_image_glyph_blt;
+    soft2dGCOps.PolyGlyphBlt = soft2d_poly_glyph_blt;
+    soft2dGCOps.PushPixels = soft2d_push_pixels;
 
     spriv->saved_GetImage = screen->GetImage;
     screen->GetImage = soft2d_get_image;
     spriv->saved_GetSpans = screen->GetSpans;
     screen->GetSpans = soft2d_get_spans;
+    spriv->saved_CopyWindow = screen->CopyWindow;
+    screen->CopyWindow = soft2d_copy_window;
 
     spriv->saved_Composite = ps->Composite;
     ps->Composite = soft2d_composite;
