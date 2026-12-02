@@ -1,0 +1,178 @@
+/**
+ * Spaghetti Display Server
+ * Copyright (C) 2026  SpaghettiFork
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+#include "soft2d_priv.h"
+
+#ifdef __linux__
+#include <linux/dma-buf.h>
+#endif
+
+#define SOFT2D_WAIT_MS 1000
+
+/* Drawing hooks can call other drawing hooks on the server thread. */
+static struct soft2d_access *active_access;
+
+static Bool
+soft2d_same_buffer(const struct soft2d_pixmap_priv *a,
+                   const struct soft2d_pixmap_priv *b)
+{
+    return a == b || (a->dma_buf_stat.st_dev == b->dma_buf_stat.st_dev &&
+                      a->dma_buf_stat.st_ino == b->dma_buf_stat.st_ino);
+}
+
+void
+soft2d_add_access(struct soft2d_access *access, DrawablePtr drawable,
+                  enum soft2d_access_mode mode)
+{
+    struct soft2d_pixmap_priv *priv;
+    PixmapPtr pixmap;
+
+    if (!drawable)
+        return;
+
+    if (drawable->type == DRAWABLE_PIXMAP)
+        pixmap = (PixmapPtr) drawable;
+    else if (drawable->type == DRAWABLE_WINDOW)
+        pixmap = drawable->pScreen->GetWindowPixmap((WindowPtr) drawable);
+    else
+        return;
+
+    if (!pixmap)
+        return;
+    priv = soft2dGetPixmapPriv(pixmap);
+    if (!priv || !priv->bo_map_size)
+        return;
+
+    for (unsigned i = 0; i < access->count; i++) {
+        if (soft2d_same_buffer(access->buffers[i].priv, priv)) {
+            access->buffers[i].mode |= mode;
+            return;
+        }
+    }
+
+    assert(access->count < ARRAY_SIZE(access->buffers));
+    access->buffers[access->count++] = (struct soft2d_access_buffer) {
+        .priv = priv,
+        .mode = mode,
+    };
+}
+
+static int
+soft2d_sync_buffer(const struct soft2d_access_buffer *buffer, Bool end)
+{
+#ifdef __linux__
+    struct dma_buf_sync sync = { .flags = end ? DMA_BUF_SYNC_END : DMA_BUF_SYNC_START };
+    int ret;
+
+    if (buffer->mode & SOFT2D_READ)
+        sync.flags |= DMA_BUF_SYNC_READ;
+    if (buffer->mode & SOFT2D_WRITE)
+        sync.flags |= DMA_BUF_SYNC_WRITE;
+
+    do {
+        ret = ioctl(buffer->priv->dma_buf_fd, DMA_BUF_IOCTL_SYNC, &sync);
+    } while (ret < 0 && (errno == EINTR || errno == EAGAIN));
+
+    return ret;
+#else
+    return 0;
+#endif
+}
+
+static Bool
+soft2d_wait_buffer(const struct soft2d_access_buffer *buffer, CARD32 start)
+{
+    struct pollfd pfd = {
+        .fd = buffer->priv->dma_buf_fd,
+        .events = (buffer->mode & SOFT2D_WRITE) ? POLLOUT : POLLIN,
+    };
+    CARD32 elapsed;
+    int ret;
+
+    do {
+        elapsed = GetTimeInMillis() - start;
+        ret = xserver_poll(&pfd, 1, elapsed < SOFT2D_WAIT_MS ?
+                           SOFT2D_WAIT_MS - elapsed : 0);
+    } while (ret < 0 && errno == EINTR && elapsed < SOFT2D_WAIT_MS);
+
+    return ret > 0 && (pfd.revents & pfd.events) &&
+        !(pfd.revents & (POLLERR | POLLHUP | POLLNVAL));
+}
+
+static enum soft2d_access_mode
+soft2d_active_mode(const struct soft2d_access_buffer *buffer)
+{
+    for (const struct soft2d_access *access = active_access; access;
+         access = access->previous) {
+        for (unsigned i = 0; i < access->count; i++) {
+            const struct soft2d_access_buffer *entry = &access->buffers[i];
+
+            if (entry->started && soft2d_same_buffer(entry->priv, buffer->priv))
+                return entry->mode;
+        }
+    }
+
+    return 0;
+}
+
+Bool
+soft2d_begin_access(struct soft2d_access *access)
+{
+    CARD32 start = access->count ? GetTimeInMillis() : 0;
+
+    access->previous = active_access;
+    for (unsigned i = 0; i < access->count; i++) {
+        struct soft2d_access_buffer *buffer = &access->buffers[i];
+        enum soft2d_access_mode active_mode = soft2d_active_mode(buffer);
+
+        if (active_mode) {
+            if ((active_mode & buffer->mode) == buffer->mode)
+                continue;
+        }
+        else if (soft2d_wait_buffer(buffer, start) &&
+                 soft2d_sync_buffer(buffer, FALSE) == 0) {
+            buffer->started = TRUE;
+            continue;
+        }
+
+        active_access = access;
+        soft2d_end_access(access);
+        return FALSE;
+    }
+
+    active_access = access;
+    return TRUE;
+}
+
+Bool
+soft2d_end_access(struct soft2d_access *access)
+{
+    Bool success = TRUE;
+
+    assert(active_access == access);
+    for (unsigned i = access->count; i > 0; i--) {
+        struct soft2d_access_buffer *buffer = &access->buffers[i - 1];
+
+        if (!buffer->started)
+            continue;
+        if (soft2d_sync_buffer(buffer, TRUE) < 0)
+            success = FALSE;
+        buffer->started = FALSE;
+    }
+    active_access = access->previous;
+    return success;
+}
