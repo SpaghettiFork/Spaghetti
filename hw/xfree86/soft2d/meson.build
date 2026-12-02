@@ -1,5 +1,6 @@
 soft2d_src = [
     'soft2d.c',
+    'soft2d_access.c',
     'soft2d_gc.c',
     'soft2d_sync.c',
     'soft2d_module.c',

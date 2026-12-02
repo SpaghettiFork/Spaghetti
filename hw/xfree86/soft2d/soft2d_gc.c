@@ -33,52 +33,6 @@
 DevPrivateKeyRec soft2d_pixmap_private_key;
 DevPrivateKeyRec soft2d_screen_private_key;
 
-void
-soft2d_wait_on_pixmap(PixmapPtr pixmap)
-{
-    struct soft2d_pixmap_priv *priv;
-    struct gbm_bo *bo = NULL;
-    int fd;
-    struct pollfd pfd;
-    int ret;
-
-    if (!pixmap)
-        return;
-
-    priv = soft2dGetPixmapPriv(pixmap);
-    if (priv)
-        bo = priv->bo;
-
-    if (!bo)
-        return;
-
-    fd = gbm_bo_get_fd(bo);
-    if (fd < 0)
-        return;
-
-    pfd.fd = fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-
-    do {
-        ret = xserver_poll(&pfd, 1, 1000);
-    } while (ret < 0 && errno == EINTR);
-
-    close(fd);
-}
-
-static inline void
-soft2d_wait_on_drawable(DrawablePtr drawable)
-{
-    if (drawable->type == DRAWABLE_PIXMAP)
-        soft2d_wait_on_pixmap((PixmapPtr)drawable);
-    else if (drawable->type == DRAWABLE_WINDOW)
-        soft2d_wait_on_pixmap(drawable->pScreen->GetWindowPixmap((WindowPtr)drawable));
-}
-
-static RegionPtr soft2d_copy_area(DrawablePtr pSrc, DrawablePtr pDst, GCPtr pGC,
-                                  int srcx, int srcy, int width, int height,
-                                  int dstx, int dsty);
 static void soft2d_validate_gc(GCPtr pGC, unsigned long changes,
                                DrawablePtr drawable);
 static int soft2d_create_gc(GCPtr pGC);
@@ -100,9 +54,17 @@ soft2d_copy_area(DrawablePtr pSrc, DrawablePtr pDst, GCPtr pGC,
                  int srcx, int srcy, int width, int height,
                  int dstx, int dsty)
 {
-    soft2d_wait_on_drawable(pSrc);
+    struct soft2d_access access = { 0 };
+    RegionPtr exposed;
 
-    return fbCopyArea(pSrc, pDst, pGC, srcx, srcy, width, height, dstx, dsty);
+    soft2d_add_access(&access, pSrc, SOFT2D_READ);
+    soft2d_add_access(&access, pDst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return NULL;
+
+    exposed = fbCopyArea(pSrc, pDst, pGC, srcx, srcy, width, height, dstx, dsty);
+    soft2d_end_access(&access);
+    return exposed;
 }
 
 static void
@@ -112,9 +74,31 @@ soft2d_get_image(DrawablePtr pDrawable, int x, int y, int w, int h,
     ScreenPtr screen = pDrawable->pScreen;
     struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(screen);
 
-    soft2d_wait_on_drawable(pDrawable);
+    struct soft2d_access access = { 0 };
+
+    soft2d_add_access(&access, pDrawable, SOFT2D_READ);
+    if (!soft2d_begin_access(&access)) {
+        size_t stride = format == ZPixmap ?
+            PixmapBytePad(w, pDrawable->depth) : BitmapBytePad(w);
+
+        memset(d, 0, stride * h);
+        return;
+    }
 
     spriv->saved_GetImage(pDrawable, x, y, w, h, format, planeMask, d);
+    soft2d_end_access(&access);
+}
+
+static void
+soft2d_add_picture_access(struct soft2d_access *access, PicturePtr picture,
+                          enum soft2d_access_mode mode)
+{
+    if (!picture)
+        return;
+
+    soft2d_add_access(access, picture->pDrawable, mode);
+    if (picture->alphaMap)
+        soft2d_add_access(access, picture->alphaMap->pDrawable, mode);
 }
 
 static void
@@ -125,15 +109,17 @@ soft2d_composite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst,
     ScreenPtr screen = pDst->pDrawable->pScreen;
     struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(screen);
 
-    if (pSrc && pSrc->pDrawable)
-        soft2d_wait_on_drawable(pSrc->pDrawable);
+    struct soft2d_access access = { 0 };
 
-    if (pMask && pMask->pDrawable)
-        soft2d_wait_on_drawable(pMask->pDrawable);
+    soft2d_add_picture_access(&access, pSrc, SOFT2D_READ);
+    soft2d_add_picture_access(&access, pMask, SOFT2D_READ);
+    soft2d_add_picture_access(&access, pDst, SOFT2D_READ_WRITE);
+    if (!soft2d_begin_access(&access))
+        return;
 
     spriv->saved_Composite(op, pSrc, pMask, pDst, xSrc, ySrc,
                            xMask, yMask, xDst, yDst, width, height);
-
+    soft2d_end_access(&access);
 }
 
 static void
