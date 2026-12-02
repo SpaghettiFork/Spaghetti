@@ -523,6 +523,8 @@ soft2d_shareable_fd_from_pixmap(ScreenPtr screen, PixmapPtr pixmap,
     unsigned ohint = pixmap->usage_hint;
     struct soft2d_pixmap_priv * ppriv;
     struct gbm_bo *bo;
+    uint32_t pitch;
+    size_t buffer_size;
     int fd = -1;
 
     ppriv = soft2dGetPixmapPriv(pixmap);
@@ -538,9 +540,27 @@ soft2d_shareable_fd_from_pixmap(ScreenPtr screen, PixmapPtr pixmap,
     if (!bo)
         goto out;
 
+    if (gbm_bo_get_plane_count(bo) != 1)
+        goto out;
+
+    if (gbm_bo_get_offset(bo, 0))
+        goto out;
+
+    pitch = gbm_bo_get_stride(bo);
+    if (!pitch || pitch > UINT16_MAX)
+        goto out;
+
+    buffer_size = ppriv->bo_map_size;
+    if (buffer_size > UINT32_MAX ||
+        buffer_size < (uint64_t) pitch * gbm_bo_get_height(bo))
+        goto out;
+
     fd = gbm_bo_get_fd(bo);
-    *stride = gbm_bo_get_stride(bo);
-    *size = *stride * gbm_bo_get_height(bo);
+    if (fd < 0)
+        goto out;
+
+    *stride = pitch;
+    *size = buffer_size;
 
 out:
     pixmap->usage_hint = ohint;
