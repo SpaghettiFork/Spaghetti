@@ -35,11 +35,12 @@
     static void soft2d_##name parameters \
     { \
         struct soft2d_access access = { 0 }; \
-        if (patterned) \
-            soft2d_add_pattern_access(&access, gc); \
+        PixmapPtr pad = patterned ? soft2d_add_pattern_access(&access, dst, gc) : NULL; \
         soft2d_add_access(&access, dst, SOFT2D_READ_WRITE); \
         if (!soft2d_begin_access(&access)) \
             return; \
+        if (pad) \
+            fbPadPixmap(pad); \
         fb_draw arguments; \
         soft2d_end_access(&access); \
     }
@@ -124,14 +125,36 @@ soft2d_put_image(DrawablePtr dst, GCPtr gc, int depth, int x, int y,
     soft2d_end_access(&access);
 }
 
-static void
-soft2d_add_pattern_access(struct soft2d_access *access, GCPtr gc)
+static Bool
+soft2d_pixmap_is_mapped(PixmapPtr pixmap)
 {
-    if (gc->fillStyle == FillTiled && !gc->tileIsPixel)
-        soft2d_add_access(access, &gc->tile.pixmap->drawable, SOFT2D_READ);
+    return pixmap && soft2dGetPixmapPriv(pixmap)->bo_map_size;
+}
+
+static PixmapPtr
+soft2d_add_pattern_access(struct soft2d_access *access, DrawablePtr dst, GCPtr gc)
+{
+    PixmapPtr pattern = NULL;
+    Bool pad = FALSE;
+
+    if (gc->fillStyle == FillTiled && !gc->tileIsPixel) {
+        pattern = gc->tile.pixmap;
+        int bits = pattern->drawable.width * dst->bitsPerPixel;
+
+        pad = bits < FB_UNIT && FbEvenTile(bits);
+    }
     else if ((gc->fillStyle == FillStippled ||
-              gc->fillStyle == FillOpaqueStippled) && gc->stipple)
-        soft2d_add_access(access, &gc->stipple->drawable, SOFT2D_READ);
+              gc->fillStyle == FillOpaqueStippled) && gc->stipple) {
+        pattern = gc->stipple;
+        pad = pattern->drawable.width * dst->bitsPerPixel < FB_UNIT;
+    }
+
+    if (!soft2d_pixmap_is_mapped(pattern))
+        return NULL;
+
+    soft2d_add_access(access, &pattern->drawable,
+                       pad ? SOFT2D_READ_WRITE : SOFT2D_READ);
+    return pad ? pattern : NULL;
 }
 
 SOFT2D_DRAW(fill_spans, fbFillSpans, TRUE,
@@ -182,12 +205,15 @@ soft2d_push_pixels(GCPtr gc, PixmapPtr bitmap, DrawablePtr dst,
 {
     struct soft2d_access access = { 0 };
 
-    soft2d_add_pattern_access(&access, gc);
+    PixmapPtr pad = soft2d_add_pattern_access(&access, dst, gc);
+
     soft2d_add_access(&access, &bitmap->drawable, SOFT2D_READ);
     soft2d_add_access(&access, dst, SOFT2D_READ_WRITE);
     if (!soft2d_begin_access(&access))
         return;
 
+    if (pad)
+        fbPadPixmap(pad);
     fbPushPixels(gc, bitmap, dst, width, height, x, y);
     soft2d_end_access(&access);
 }
@@ -248,6 +274,22 @@ soft2d_copy_window(WindowPtr window, DDXPointRec old_origin, RegionPtr source)
 
     spriv->saved_CopyWindow(window, old_origin, source);
     soft2d_end_access(&access);
+}
+
+static Bool
+soft2d_change_window_attributes(WindowPtr window, unsigned long mask)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(window->drawable.pScreen);
+
+    /* fb only pads the window pixmaps here. Mapped patterns are padded at use. */
+    if ((mask & CWBackPixmap) && window->backgroundState == BackgroundPixmap &&
+        soft2d_pixmap_is_mapped(window->background.pixmap))
+        mask &= ~CWBackPixmap;
+    if ((mask & CWBorderPixmap) && !window->borderIsPixel &&
+        soft2d_pixmap_is_mapped(window->border.pixmap))
+        mask &= ~CWBorderPixmap;
+
+    return spriv->saved_ChangeWindowAttributes(window, mask);
 }
 
 static void
@@ -375,6 +417,13 @@ soft2d_add_traps(PicturePtr dst, INT16 x, INT16 y, int count, xTrap *traps)
 static void
 soft2d_validate_gc(GCPtr pGC, unsigned long changes, DrawablePtr drawable)
 {
+    /* Defer mapped pattern padding until drawing can handle a failed wait. */
+    if ((changes & GCTile) && !pGC->tileIsPixel &&
+        soft2d_pixmap_is_mapped(pGC->tile.pixmap))
+        changes &= ~GCTile;
+    if ((changes & GCStipple) && soft2d_pixmap_is_mapped(pGC->stipple))
+        changes &= ~GCStipple;
+
     fbValidateGC(pGC, changes, drawable);
     pGC->ops = &soft2dGCOps;
 }
@@ -416,6 +465,7 @@ soft2d_gc_close_screen(ScreenPtr screen)
     screen->GetImage = spriv->saved_GetImage;
     screen->GetSpans = spriv->saved_GetSpans;
     screen->CopyWindow = spriv->saved_CopyWindow;
+    screen->ChangeWindowAttributes = spriv->saved_ChangeWindowAttributes;
     screen->CreateGC = spriv->saved_CreateGC;
     screen->CloseScreen = spriv->saved_GCCloseScreen;
 
@@ -455,6 +505,8 @@ soft2d_init_gc(ScreenPtr screen)
     screen->GetSpans = soft2d_get_spans;
     spriv->saved_CopyWindow = screen->CopyWindow;
     screen->CopyWindow = soft2d_copy_window;
+    spriv->saved_ChangeWindowAttributes = screen->ChangeWindowAttributes;
+    screen->ChangeWindowAttributes = soft2d_change_window_attributes;
 
     spriv->saved_Composite = ps->Composite;
     ps->Composite = soft2d_composite;
