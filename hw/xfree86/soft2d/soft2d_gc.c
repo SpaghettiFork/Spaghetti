@@ -49,6 +49,17 @@ static GCFuncs soft2dGCFuncs = {
     miCopyClip
 };
 
+static enum soft2d_access_mode
+soft2d_source_mode(DrawablePtr drawable, unsigned subwindow_mode)
+{
+    /* Composite's SourceValidate can paint redirected children into a window. */
+    if (drawable && drawable->type == DRAWABLE_WINDOW &&
+        subwindow_mode == IncludeInferiors)
+        return SOFT2D_READ_WRITE;
+
+    return SOFT2D_READ;
+}
+
 static RegionPtr
 soft2d_copy_area(DrawablePtr pSrc, DrawablePtr pDst, GCPtr pGC,
                  int srcx, int srcy, int width, int height,
@@ -57,7 +68,7 @@ soft2d_copy_area(DrawablePtr pSrc, DrawablePtr pDst, GCPtr pGC,
     struct soft2d_access access = { 0 };
     RegionPtr exposed;
 
-    soft2d_add_access(&access, pSrc, SOFT2D_READ);
+    soft2d_add_access(&access, pSrc, soft2d_source_mode(pSrc, pGC->subWindowMode));
     soft2d_add_access(&access, pDst, SOFT2D_READ_WRITE);
     if (!soft2d_begin_access(&access))
         return NULL;
@@ -75,7 +86,7 @@ soft2d_copy_plane(DrawablePtr src, DrawablePtr dst, GCPtr gc,
     struct soft2d_access access = { 0 };
     RegionPtr exposed;
 
-    soft2d_add_access(&access, src, SOFT2D_READ);
+    soft2d_add_access(&access, src, soft2d_source_mode(src, gc->subWindowMode));
     soft2d_add_access(&access, dst, SOFT2D_READ_WRITE);
     if (!soft2d_begin_access(&access))
         return NULL;
@@ -168,9 +179,19 @@ soft2d_add_picture_access(struct soft2d_access *access, PicturePtr picture,
     if (!picture)
         return;
 
-    soft2d_add_access(access, picture->pDrawable, mode);
-    if (picture->alphaMap)
-        soft2d_add_access(access, picture->alphaMap->pDrawable, mode);
+    if (mode == SOFT2D_READ)
+        soft2d_add_access(access, picture->pDrawable,
+                          soft2d_source_mode(picture->pDrawable, picture->subWindowMode));
+    else
+        soft2d_add_access(access, picture->pDrawable, mode);
+
+    if (picture->alphaMap) {
+        PicturePtr alpha = picture->alphaMap;
+
+        if (mode == SOFT2D_READ)
+            mode = soft2d_source_mode(alpha->pDrawable, alpha->subWindowMode);
+        soft2d_add_access(access, alpha->pDrawable, mode);
+    }
 }
 
 static void
