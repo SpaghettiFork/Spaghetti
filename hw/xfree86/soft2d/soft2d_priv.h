@@ -74,6 +74,7 @@ struct soft2d_screen_priv {
     CloseScreenProcPtr   saved_GCCloseScreen;
     GetImageProcPtr      saved_GetImage;
     GetSpansProcPtr      saved_GetSpans;
+    CopyWindowProcPtr    saved_CopyWindow;
     CompositeProcPtr     saved_Composite;
     CompositeRectsProcPtr saved_CompositeRects;
     GlyphsProcPtr        saved_Glyphs;
