@@ -30,8 +30,8 @@ static Bool
 soft2d_same_buffer(const struct soft2d_pixmap_priv *a,
                    const struct soft2d_pixmap_priv *b)
 {
-    return a == b || (a->dma_buf_stat.st_dev == b->dma_buf_stat.st_dev &&
-                      a->dma_buf_stat.st_ino == b->dma_buf_stat.st_ino);
+    return a == b || (a->dma_buf_dev == b->dma_buf_dev &&
+                      a->dma_buf_ino == b->dma_buf_ino);
 }
 
 void

@@ -121,8 +121,9 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
     priv->bo = bo;
     priv->bo_map = base;
     priv->bo_map_size = size;
+    priv->dma_buf_dev = st.st_dev;
+    priv->dma_buf_ino = st.st_ino;
     priv->dma_buf_fd = fd;
-    priv->dma_buf_stat = st;
     return TRUE;
 }
 

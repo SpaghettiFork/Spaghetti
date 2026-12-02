@@ -97,18 +97,21 @@ GetTimeInMillis(void)
 
 static struct soft2d_pixmap_priv source_priv = {
     .bo_map_size = 4096,
+    .dma_buf_dev = 1,
+    .dma_buf_ino = 1,
     .dma_buf_fd = SOURCE_FD,
-    .dma_buf_stat = { .st_dev = 1, .st_ino = 1 },
 };
 static struct soft2d_pixmap_priv alias_priv = {
     .bo_map_size = 4096,
+    .dma_buf_dev = 1,
+    .dma_buf_ino = 1,
     .dma_buf_fd = ALIAS_FD,
-    .dma_buf_stat = { .st_dev = 1, .st_ino = 1 },
 };
 static struct soft2d_pixmap_priv destination_priv = {
     .bo_map_size = 4096,
+    .dma_buf_dev = 1,
+    .dma_buf_ino = 2,
     .dma_buf_fd = DESTINATION_FD,
-    .dma_buf_stat = { .st_dev = 1, .st_ino = 2 },
 };
 static PixmapRec source = {
     .drawable.type = DRAWABLE_PIXMAP,
