@@ -137,7 +137,7 @@ test_aliases_and_nested_access(void)
         { SOURCE_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, 0 },
         { SOURCE_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW, 0 },
     };
-    struct soft2d_access outer = { 0 }, nested = { 0 };
+    struct soft2d_access outer = { 0 }, nested = { 0 }, empty = { 0 };
 
     poll_calls = polls;
     polls_left = ARRAY_SIZE(polls);
@@ -147,9 +147,12 @@ test_aliases_and_nested_access(void)
     soft2d_add_access(&outer, &source.drawable, SOFT2D_READ);
     soft2d_add_access(&outer, &alias.drawable, SOFT2D_READ_WRITE);
     REQUIRE(soft2d_begin_access(&outer));
+    REQUIRE(soft2d_begin_access(&empty));
+    REQUIRE(!empty.previous);
     soft2d_add_access(&nested, &alias.drawable, SOFT2D_READ);
     REQUIRE(soft2d_begin_access(&nested));
     REQUIRE(soft2d_end_access(&nested));
+    REQUIRE(soft2d_end_access(&empty));
     REQUIRE(soft2d_end_access(&outer));
     REQUIRE(!polls_left && !syncs_left);
 }
