@@ -2171,6 +2171,19 @@ ProcPutImage(ClientPtr client)
     return Success;
 }
 
+int
+dixGetImageReplyLength(int stride, int height, int planes)
+{
+    /* Leave room for the header and rounding to protocol words. */
+    if (!planes || !height)
+        return 0;
+
+    if (stride > (INT_MAX - sz_xGetImageReply - 3) / planes / height)
+        return -1;
+
+    return stride * height * planes;
+}
+
 static int
 DoGetImage(ClientPtr client, int format, Drawable drawable,
            int x, int y, int width, int height,
@@ -2267,11 +2280,9 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
         planes = Ones(planemask & (plane | (plane - 1)));
     }
 
-    /* The output API and image reformatter take signed byte counts. */
-    if (planes && height &&
-        widthBytesLine > (INT_MAX - (int) sizeof(xgi) - 3) / planes / height)
+    length = dixGetImageReplyLength(widthBytesLine, height, planes);
+    if (length < 0)
         return BadAlloc;
-    length = planes && height ? widthBytesLine * height * planes : 0;
 
     xgi.length = bytes_to_int32(length);
     pBuf = ReserveClientOutputSpace(client, length + sizeof(xgi));
