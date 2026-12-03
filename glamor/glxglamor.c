@@ -44,6 +44,8 @@
 #define MESA_EGL_NO_X11_HEADERS
 #define EGL_NO_X11
 #include <epoxy/egl.h>
+#include <limits.h>
+#include <stdint.h>
 #include "glxserver.h"
 #include "glxutil.h"
 #include "compint.h"
@@ -180,13 +182,33 @@ eglConfigToGLXConfig(EGLDisplay disp, struct egl_config_meta meta,
     
 #undef TRANSLATE_TO_EQUIVALENT
 
-    glx_config->redMask = ((1 << glx_config->redBits) - 1) << (glx_config->blueBits + glx_config->greenBits);
-    glx_config->greenMask = ((1 << glx_config->greenBits) - 1) << glx_config->blueBits;
-    glx_config->blueMask = (1 << glx_config->blueBits) - 1;
-    
-    if (glx_config->alphaBits)
-        glx_config->alphaMask = ((1 << glx_config->alphaBits) - 1) << (glx_config->blueBits + glx_config->greenBits + glx_config->redBits);
-    
+    const EGLint mask_bits = sizeof(glx_config->redMask) * CHAR_BIT;
+    if (glx_config->rgbBits > mask_bits) {
+        /**
+         * GLX isn't designed for high precision visuals, so the color masks
+         * happily overflow as they can only hold 32-bits, we could increase
+         * the masks to 64-bit but that would be an ABI breakage that no-one
+         * would account for.
+         * 
+         * Copy what NVIDIA does for their overlay visuals and use StaticGray.
+         */
+        glx_config->visualType = GLX_STATIC_GRAY;
+    } else {
+        const EGLint green_shift = glx_config->blueBits;
+        const EGLint red_shift = green_shift + glx_config->greenBits;
+        const EGLint alpha_shift = red_shift + glx_config->redBits;
+
+        glx_config->visualType = meta.direct_color ? GLX_DIRECT_COLOR
+                                                   : GLX_TRUE_COLOR;
+        glx_config->blueMask = (UINT64_C(1) << glx_config->blueBits) - 1;
+        glx_config->greenMask =
+            ((UINT64_C(1) << glx_config->greenBits) - 1) << green_shift;
+        glx_config->redMask =
+            ((UINT64_C(1) << glx_config->redBits) - 1) << red_shift;
+        glx_config->alphaMask =
+            ((UINT64_C(1) << glx_config->alphaBits) - 1) << alpha_shift;
+    }
+
     /* GLX conformance failure: there's no such thing as accumulation
      * buffers in EGL.  they could be emulated with shaders and FBOs,
      * but I'm pretty sure nobody's using this feature since it's
@@ -199,21 +221,6 @@ eglConfigToGLXConfig(EGLDisplay disp, struct egl_config_meta meta,
     
     eglGetConfigAttrib(disp, egl_config, EGL_DEPTH_SIZE, &glx_config->depthBits);
     eglGetConfigAttrib(disp, egl_config, EGL_STENCIL_SIZE, &glx_config->stencilBits);
-
-    if (glx_config->rgbBits > 32)
-        /**
-         * GLX isn't designed for high precision visuals, so the color masks
-         * happily overflow as they can only hold 32-bits, we could increase
-         * the masks to 64-bit but that would be an ABI breakage that no-one
-         * would account for.
-         * 
-         * Copy what NVIDIA does for their overlay visuals and use StaticGray.
-         */
-        glx_config->visualType = GLX_STATIC_GRAY;
-    else if (meta.direct_color)
-        glx_config->visualType = GLX_DIRECT_COLOR;
-    else
-        glx_config->visualType = GLX_TRUE_COLOR;
 
     /* This is duplicated. */
     glx_config->doubleBufferMode = meta.double_buffer;
