@@ -2865,24 +2865,22 @@ init_system_idle_counter(const char *name, int deviceid)
     int64_t resolution = 4;
     int64_t idle;
     SyncCounter *idle_time_counter;
+    IdleCounterPriv *priv = malloc(sizeof(*priv));
 
+    if (!priv)
+        return NULL;
+
+    *priv = (IdleCounterPriv) { .deviceid = deviceid };
     IdleTimeQueryValue(NULL, &idle);
 
     idle_time_counter = SyncCreateSystemCounter(name, idle, resolution,
                                                 XSyncCounterUnrestricted,
                                                 IdleTimeQueryValue,
                                                 IdleTimeBracketValues);
-
-    if (idle_time_counter != NULL) {
-        IdleCounterPriv *priv = malloc(sizeof(IdleCounterPriv));
-
-        if (priv) {
-            priv->value_less = priv->value_greater = NULL;
-            priv->deviceid = deviceid;
-        }
-
+    if (idle_time_counter)
         idle_time_counter->pSysCounterInfo->private = priv;
-    }
+    else
+        free(priv);
 
     return idle_time_counter;
 }
