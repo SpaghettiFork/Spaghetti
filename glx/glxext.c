@@ -96,6 +96,7 @@ static Bool
 DrawableGone(__GLXdrawable * glxPriv, XID xid)
 {
     __GLXcontext *c;
+    PixmapPtr pixmap = NULL;
 
     if (glxPriv->type == GLX_DRAWABLE_WINDOW) {
         /* If this was created by glXCreateWindow, free the matching resource */
@@ -119,11 +120,13 @@ DrawableGone(__GLXdrawable * glxPriv, XID xid)
             c->readPriv = NULL;
     }
 
-    /* drop our reference to any backing pixmap */
     if (glxPriv->type == GLX_DRAWABLE_PIXMAP)
-        dixDestroyPixmap((PixmapPtr) glxPriv->pDraw, xid);
+        pixmap = (PixmapPtr) glxPriv->pDraw;
 
     glxPriv->destroy(glxPriv);
+
+    if (pixmap)
+        dixDestroyPixmap(pixmap, xid);
 
     return TRUE;
 }
