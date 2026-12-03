@@ -179,6 +179,11 @@ vfbInitializeScreenInfo(vfbScreenInfoPtr screen)
         vfbSetCrtcInfo(screen, VFB_DEFAULT_NUM_CRTCS, screen->width,
                        screen->height);
     }
+    else if (screen != &defaultScreenInfo) {
+        screen->crtcs = XNFcallocarray(screen->numCrtcs, sizeof(*screen->crtcs));
+        memcpy(screen->crtcs, defaultScreenInfo.crtcs,
+               screen->numCrtcs * sizeof(*screen->crtcs));
+    }
 
     return screen;
 }
@@ -249,9 +254,16 @@ ddxGiveUp(enum ExitCode error)
     int i;
 
     /* clean up the framebuffers */
-    for (i = 0; i < vfbNumScreens; i++) {
+    for (i = 0; i < vfbNumScreens; i++)
         freeScreenInfo(&vfbScreens[i]);
+
+    if (vfbScreens != &defaultScreenInfo) {
+        free(vfbScreens);
+        free(defaultScreenInfo.crtcs);
     }
+    vfbScreens = NULL;
+    vfbNumScreens = 0;
+    defaultScreenInfo.crtcs = NULL;
 }
 
 #ifdef __APPLE__
