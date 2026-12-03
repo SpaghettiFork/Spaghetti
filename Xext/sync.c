@@ -550,107 +550,70 @@ SyncAlarmCounterDestroyed(SyncTrigger * pTrigger)
     pTrigger->pSync = NULL;
 }
 
-/*  This function is called when an alarm "goes off."
+/*
+ * Advance by whole periods to the first threshold past the counter.
+ * The distance and delta magnitude can exceed INT64_MAX.
+ */
+static inline Bool
+SyncAdvanceComparison(int64_t *value, int64_t counter, int64_t threshold,
+                      int64_t delta)
+{
+    int64_t offset;
+
+    if (delta > 0) {
+        uint64_t distance = (uint64_t) counter - (uint64_t) threshold;
+
+        offset = delta - (int64_t) (distance % (uint64_t) delta);
+    }
+    else {
+        uint64_t distance = (uint64_t) threshold - (uint64_t) counter;
+        uint64_t magnitude = UINT64_C(0) - (uint64_t) delta;
+
+        offset = delta + (int64_t) (distance % magnitude);
+    }
+
+    return checked_int64_add(value, counter, offset);
+}
+
+/*
+ *  This function is called when an alarm "goes off."
  *  It is plugged into pTrigger->TriggerFired (for alarm triggers).
  */
 static void
-SyncAlarmTriggerFired(SyncTrigger * pTrigger)
+SyncAlarmTriggerFired(SyncTrigger *pTrigger)
 {
     SyncAlarm *pAlarm = (SyncAlarm *) pTrigger;
-    SyncCounter *pCounter;
-    int64_t new_test_value;
+    SyncCounter *pCounter = (SyncCounter *) pTrigger->pSync;
+    int64_t new_test_value = pTrigger->test_value;
+    int64_t delta = pAlarm->delta;
+    Bool comparison = pTrigger->test_type == XSyncPositiveComparison ||
+                      pTrigger->test_type == XSyncNegativeComparison;
+    Bool overflow;
 
     if (!SyncCheckWarnIsCounter(pTrigger->pSync, WARN_INVALID_COUNTER_ALARM))
         return;
 
-    pCounter = (SyncCounter *) pTrigger->pSync;
-
-    /* no need to check alarm unless it's active */
     if (pAlarm->state != XSyncAlarmActive)
         return;
 
-    /*  " if the counter value is None, or if the delta is 0 and
-     *    the test-type is PositiveComparison or NegativeComparison,
-     *    no change is made to value (test-value) and the alarm
-     *    state is changed to Inactive before the event is generated."
-     */
-    if (pCounter == NULL || (pAlarm->delta == 0
-                             && (pAlarm->trigger.test_type ==
-                                 XSyncPositiveComparison ||
-                                 pAlarm->trigger.test_type ==
-                                 XSyncNegativeComparison)))
+    if (!pCounter || (comparison && delta == 0)) {
         pAlarm->state = XSyncAlarmInactive;
+    }
+    else {
+        if (comparison)
+            overflow = SyncAdvanceComparison(&new_test_value, pCounter->value,
+                                             pTrigger->test_value, delta);
+        else
+            overflow = checked_int64_add(&new_test_value,
+                                         pTrigger->test_value, delta);
 
-    new_test_value = pAlarm->trigger.test_value;
-
-    if (pAlarm->state == XSyncAlarmActive) {
-        Bool overflow;
-        int64_t oldvalue;
-        SyncTrigger *paTrigger = &pAlarm->trigger;
-        SyncCounter *paCounter;
-
-        if (!SyncCheckWarnIsCounter(paTrigger->pSync,
-                                    WARN_INVALID_COUNTER_ALARM))
-            return;
-
-        paCounter = (SyncCounter *) pTrigger->pSync;
-        oldvalue  = paTrigger->test_value;
-
-        /* "The alarm is updated by repeatedly adding delta to the
-         *  value of the trigger and re-initializing it until it
-         *  becomes FALSE."
-         */
-        if (paTrigger->test_type == XSyncPositiveComparison ||
-            paTrigger->test_type == XSyncNegativeComparison) {
-
-            int64_t diff, steps, advance;
-
-            if (checked_int64_subtract(&diff, paCounter->value,
-                                       paTrigger->test_value)) {
-                overflow = TRUE;
-            }
-            else if (pAlarm->delta == -1 && diff == INT64_MIN) {
-                /* INT64_MIN / -1 is not representable as int64_t */
-                overflow = TRUE;
-            }
-            else {
-                steps = diff / pAlarm->delta + 1;
-
-                if (checked_int64_multiply(&advance, steps, pAlarm->delta))
-                    overflow = TRUE;
-                else
-                    overflow = checked_int64_add(&paTrigger->test_value,
-                                                 paTrigger->test_value, advance);
-            }
-
-#ifdef DEBUG
-            BUG_WARN(!overflow &&
-                     (*paTrigger->CheckTrigger) (paTrigger, paCounter->value));
-#endif
-        } else {
-            overflow = checked_int64_add(&paTrigger->test_value,
-                                         paTrigger->test_value, pAlarm->delta);
-        }
-
-        new_test_value = paTrigger->test_value;
-        paTrigger->test_value = oldvalue;
-
-        /* "If this update would cause value to fall outside the range
-         *  for an INT64...no change is made to value (test-value) and
-         *  the alarm state is changed to Inactive before the event is
-         *  generated."
-         */
         if (overflow) {
-            new_test_value = oldvalue;
+            new_test_value = pTrigger->test_value;
             pAlarm->state = XSyncAlarmInactive;
         }
     }
-    /*  The AlarmNotify event has to have the "new state of the alarm"
-     *  which we can't be sure of until this point.  However, it has
-     *  to have the "old" trigger test value.  That's the reason for
-     *  all the newvalue/oldvalue shuffling above.  After we send the
-     *  events, give the trigger its new test value.
-     */
+
+    /* AlarmNotify carries the old threshold and the new alarm state. */
     SyncSendAlarmNotifyEvents(pAlarm);
     pTrigger->test_value = new_test_value;
 }

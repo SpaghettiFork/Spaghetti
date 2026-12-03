@@ -9,6 +9,9 @@ import pytest
 from proto import sync
 from xclient import Extension, RawX11Connection, X11Error, X11Errors, X11Reply
 
+INT64_MIN = -(2**63)
+INT64_MAX = 2**63 - 1
+
 
 @pytest.fixture
 def sync_xclient(xclient):
@@ -785,3 +788,123 @@ class TestSyncAlarmValues:
             f"Set alarm delta to ({value_hi:#010x}, {value_lo:#010x}) "
             f"but got ({reply.delta_hi:#010x}, {reply.delta_lo:#010x})"
         )
+
+    @pytest.mark.parametrize(
+        "start,threshold,delta,end,next_value,test_type,state",
+        [
+            (
+                INT64_MIN,
+                INT64_MIN + 1,
+                INT64_MAX,
+                10,
+                INT64_MAX,
+                sync.SyncPositiveComparison,
+                sync.SyncAlarmActive,
+            ),
+            (
+                INT64_MAX,
+                INT64_MAX - 1,
+                INT64_MIN,
+                -1,
+                -2,
+                sync.SyncNegativeComparison,
+                sync.SyncAlarmActive,
+            ),
+            (
+                0,
+                1,
+                1,
+                INT64_MAX,
+                1,
+                sync.SyncPositiveComparison,
+                sync.SyncAlarmInactive,
+            ),
+        ],
+        ids=[
+            "positive-rearm-past-int64-range",
+            "negative-int64-min-delta",
+            "rearm-overflow-inactive",
+        ],
+    )
+    def test_comparison_alarm_rearm(
+        self,
+        xserver,
+        sync_xclient,
+        start,
+        threshold,
+        delta,
+        end,
+        next_value,
+        test_type,
+        state,
+    ):
+        """Rearm a comparison alarm by whole periods past the counter.
+
+        The distances and delta magnitudes exceed what signed 64-bit
+        subtraction/multiplication can represent, and the third case
+        overflows the rearm so the alarm goes inactive with its
+        threshold unchanged.
+        """
+        xclient, opcode = sync_xclient
+
+        def hi_lo(value):
+            return value >> 32, value & 0xFFFFFFFF
+
+        counter_id = xclient.alloc_id()
+        alarm_id = xclient.alloc_id()
+
+        start_hi, start_lo = hi_lo(start)
+        req = sync.CreateCounterRequest(opcode, counter_id, start_hi, start_lo)
+        xclient.send_request(req)
+
+        threshold_hi, threshold_lo = hi_lo(threshold)
+        delta_hi, delta_lo = hi_lo(delta)
+        mask = (
+            sync.SyncCACounter
+            | sync.SyncCAValue
+            | sync.SyncCATestType
+            | sync.SyncCADelta
+        )
+        values = struct.pack(
+            "<I iI I iI",
+            counter_id,
+            threshold_hi,
+            threshold_lo,
+            test_type,
+            delta_hi,
+            delta_lo,
+        )
+        req = sync.CreateAlarmRequest(opcode, alarm_id, mask, values)
+        xclient.send_request(req)
+
+        errors = xclient.flush_responses(timeout=0.5)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+        assert xserver.is_alive, "Xserver crashed during test_comparison_alarm_rearm setup"
+        assert errors == [], f"Errors during alarm setup: {errors}"
+
+        end_hi, end_lo = hi_lo(end)
+        req = sync.SetCounterRequest(opcode, counter_id, end_hi, end_lo)
+        xclient.send_request(req)
+
+        req = sync.QueryAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+        responses = xclient.flush_responses(timeout=1.0)
+        replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
+
+        assert xserver.is_alive, "Xserver crashed during test_comparison_alarm_rearm"
+        assert len(replies) > 0, "No reply received for QueryAlarm"
+        reply = sync.QueryAlarmReply.from_bytes(replies[0].data)
+        assert reply.state == state, (
+            f"Comparison alarm rearm from {end} returned state {reply.state}, "
+            f"expected {state}"
+        )
+        assert (reply.wait_value_hi, reply.wait_value_lo) == hi_lo(next_value), (
+            f"Comparison alarm rearm from {end} returned threshold "
+            f"({reply.wait_value_hi}, {reply.wait_value_lo}), "
+            f"expected {hi_lo(next_value)}"
+        )
+
+        req = sync.DestroyAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+        req = sync.DestroyCounterRequest(opcode, counter_id)
+        xclient.send_request(req)

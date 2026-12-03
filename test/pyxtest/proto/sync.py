@@ -45,6 +45,11 @@ SyncNegativeTransition = 1
 SyncPositiveComparison = 2
 SyncNegativeComparison = 3
 
+# Alarm states
+SyncAlarmActive = 0
+SyncAlarmInactive = 1
+SyncAlarmDestroyed = 2
+
 
 @dataclass
 class InitializeRequest:
@@ -134,6 +139,23 @@ class QueryAlarmRequest:
             self.opcode,
             SyncQueryAlarm,
             2,
+            self.alarm_id,
+        )
+
+
+@dataclass
+class DestroyAlarmRequest:
+    """SyncDestroyAlarm request (8 bytes)."""
+
+    opcode: int
+    alarm_id: int
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        return struct.pack(
+            f"{byte_order}BBH I",
+            self.opcode,
+            SyncDestroyAlarm,
+            2,  # length = 2 words
             self.alarm_id,
         )
 
