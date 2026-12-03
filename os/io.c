@@ -67,6 +67,7 @@ SOFTWARE.
 #include <X11/Xtrans/Xtrans.h>
 #include <X11/Xmd.h>
 #include <errno.h>
+#include <limits.h>
 #if !defined(WIN32)
 #include <sys/uio.h>
 #endif
@@ -862,9 +863,10 @@ ResizeOutputBuffer(ClientPtr who, OsCommPtr oc, int size)
         if (!obuf)
             goto bail;
 
-        memcpy(obuf, (char *)oco->buf + oco->start, oco->size - oco->start);
-        memcpy((char *)obuf + (oco->size - oco->start), oco->buf,
-               oco->count - (oco->size - oco->start));
+        int first = min(oco->count, oco->size - oco->start);
+
+        memcpy(obuf, oco->buf + oco->start, first);
+        memcpy(obuf + first, oco->buf, oco->count - first);
         oco->start = 0;
         oco->size = size;
         free(oco->buf);
@@ -894,9 +896,15 @@ ReserveClientOutputSpace(ClientPtr who, int count)
 {
     OsCommPtr oc;
     ConnectionOutputPtr oco;
+    size_t end;
+    int needed;
 
-    if (!count || !who || who == serverClient || who->clientGone || who->external)
+    if (count <= 0 || count > INT_MAX - 3)
         return NULL;
+
+    if (!who || who == serverClient || who->clientGone || who->external)
+        return NULL;
+
     oc = who->osPrivate;
     oco = oc->output;
 
@@ -916,13 +924,22 @@ ReserveClientOutputSpace(ClientPtr who, int count)
     }
 
     count += padding_for_int32(count);
+    if (count > INT_MAX - oco->count)
+        return NULL;
 
-    if (oco->count + count > oco->size) {
-        if (!ResizeOutputBuffer(who, oc, oco->count + count + BUFSIZE))
+    needed = oco->count + count;
+    end = ((size_t) oco->start + oco->count) % oco->size;
+    if (needed > oco->size || count > oco->size - end) {
+        int size = max(needed, oco->size);
+
+        if (needed > oco->size && size <= INT_MAX - BUFSIZE)
+            size += BUFSIZE;
+        if (!ResizeOutputBuffer(who, oc, size))
             return NULL;
+        end = oco->count;
     }
 
-    return oco->buf + ((oco->start + oco->count) % oco->size);
+    return oco->buf + end;
 }
 
 /********************
