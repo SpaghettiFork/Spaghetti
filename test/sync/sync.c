@@ -40,7 +40,7 @@ static const int64_t some_values[] = {
 static int64_t
 pack_sync_value(xcb_sync_int64_t val)
 {
-    return ((int64_t)val.hi << 32) | val.lo;
+    return (int64_t) val.hi * (INT64_C(1) << 32) + val.lo;
 }
 
 static int64_t
@@ -183,8 +183,7 @@ test_change_counter_overflow(xcb_connection_t *c)
         int64_t b = overflow_args[i].b;
         xcb_sync_query_counter_reply_t *reply =
             xcb_sync_query_counter_reply(c, queries[i], NULL);
-        int64_t value = (((int64_t)reply->counter_value.hi << 32) |
-                         reply->counter_value.lo);
+        int64_t value = pack_sync_value(reply->counter_value);
         int64_t expected_value = a;
 
         /* The change_counter should have thrown BadValue */
@@ -285,6 +284,50 @@ test_change_alarm_delta(xcb_connection_t *c)
     }
 }
 
+static void
+test_comparison_alarm_rearm(xcb_connection_t *c)
+{
+    static const struct {
+        int64_t start, threshold, delta, end, next;
+        uint32_t type;
+        uint8_t state;
+    } cases[] = {
+        { INT64_MIN, INT64_MIN + 1, INT64_MAX, 10, INT64_MAX,
+          XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON, XCB_SYNC_ALARMSTATE_ACTIVE },
+        { INT64_MAX, INT64_MAX - 1, INT64_MIN, -1, -2,
+          XCB_SYNC_TESTTYPE_NEGATIVE_COMPARISON, XCB_SYNC_ALARMSTATE_ACTIVE },
+        { 0, 1, 1, INT64_MAX, 1,
+          XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON, XCB_SYNC_ALARMSTATE_INACTIVE },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+        xcb_sync_counter_t counter = xcb_generate_id(c);
+        xcb_sync_alarm_t alarm = xcb_generate_id(c);
+        xcb_sync_int64_t threshold = sync_value(cases[i].threshold);
+        xcb_sync_int64_t delta = sync_value(cases[i].delta);
+        uint32_t mask = XCB_SYNC_CA_COUNTER | XCB_SYNC_CA_VALUE |
+                        XCB_SYNC_CA_TEST_TYPE | XCB_SYNC_CA_DELTA;
+        uint32_t values[] = { counter, threshold.hi, threshold.lo,
+                              cases[i].type, delta.hi, delta.lo };
+
+        xcb_sync_create_counter(c, counter, sync_value(cases[i].start));
+        xcb_sync_create_alarm(c, alarm, mask, values);
+        xcb_sync_set_counter(c, counter, sync_value(cases[i].end));
+
+        xcb_sync_query_alarm_reply_t *reply =
+            xcb_sync_query_alarm_reply(c, xcb_sync_query_alarm(c, alarm), NULL);
+        if (!reply || reply->state != cases[i].state ||
+            pack_sync_value(reply->trigger.wait_value) != cases[i].next) {
+            fprintf(stderr, "Unexpected comparison alarm rearm in case %d\n", i);
+            exit(1);
+        }
+
+        free(reply);
+        xcb_sync_destroy_alarm(c, alarm);
+        xcb_sync_destroy_counter(c, counter);
+    }
+}
+
 int main(int argc, char **argv)
 {
     int screen;
@@ -302,6 +345,7 @@ int main(int argc, char **argv)
     test_change_counter_overflow(c);
     test_change_alarm_value(c);
     test_change_alarm_delta(c);
+    test_comparison_alarm_rearm(c);
 
     xcb_disconnect(c);
     exit(0);
