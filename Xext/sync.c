@@ -2605,6 +2605,17 @@ static void GetTime(void)
     Now = SyncValueFromWords(maxis, millis);
 }
 
+static inline void
+SyncAdjustWaitForDeadline(void *wt, int64_t now, int64_t deadline)
+{
+    uint64_t delay = 0;
+
+    if (deadline > now)
+        delay = (uint64_t) deadline - (uint64_t) now;
+
+    AdjustWaitForDelay(wt, delay > INT_MAX ? INT_MAX : (int) delay);
+}
+
 /*
 *** Server Block Handler
 *** code inspired by multibuffer extension (now deprecated)
@@ -2612,18 +2623,9 @@ static void GetTime(void)
 /*ARGSUSED*/ static void
 ServertimeBlockHandler(void *env, void *wt)
 {
-    unsigned long timeout;
-
     if (pnext_time) {
         GetTime();
-
-        if (Now >= *pnext_time) {
-            timeout = 0;
-        }
-        else {
-            timeout = *pnext_time - Now;
-        }
-        AdjustWaitForDelay(wt, timeout);        /* os/utils.c */
+        SyncAdjustWaitForDeadline(wt, Now, *pnext_time);
     }
 }
 
@@ -2768,7 +2770,7 @@ IdleTimeBlockHandler(void *pCounter, void *wt)
          */
 
         if (idle < *greater) {
-            AdjustWaitForDelay(wt, *greater - idle);
+            SyncAdjustWaitForDeadline(wt, idle, *greater);
         }
         else {
             for (list = counter->sync.pTriglist; list;
