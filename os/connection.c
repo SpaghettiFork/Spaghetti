@@ -853,10 +853,7 @@ SetNotifyFd(int fd, NotifyFdProcPtr notify, int mask, void *data)
         int listen = mask & ~n->mask;
         int mute = n->mask & ~mask;
 
-        if (listen)
-            ospoll_listen(server_poll, fd, listen);
-        if (mute)
-            ospoll_mute(server_poll, fd, mute);
+        ospoll_change_events(server_poll, fd, listen, mute);
         n->mask = mask;
         n->data = data;
         n->notify = notify;
