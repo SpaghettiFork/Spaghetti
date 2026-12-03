@@ -97,6 +97,7 @@ Equipment Corporation.
  */
 
 #ifdef HAVE_DIX_CONFIG_H
+#include <limits.h>
 #include <dix-config.h>
 #include <version-config.h>
 #endif
@@ -2168,7 +2169,8 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
 
     /* coordinates relative to the bounding drawable */
     int relx, rely;
-    long widthBytesLine, length;
+    int widthBytesLine, length;
+    int planes = 1;
     Mask plane = 0;
     char *pBuf;
     xGetImageReply xgi;
@@ -2246,17 +2248,18 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
     xgi.depth = pDraw->depth;
     if (format == ZPixmap) {
         widthBytesLine = PixmapBytePad(width, pDraw->depth);
-        length = widthBytesLine * height;
-
     }
     else {
         widthBytesLine = BitmapBytePad(width);
         plane = ((Mask) 1) << (pDraw->depth - 1);
-        /* only planes asked for */
-        length = widthBytesLine * height *
-            Ones(planemask & (plane | (plane - 1)));
-
+        planes = Ones(planemask & (plane | (plane - 1)));
     }
+
+    /* The output API and image reformatter take signed byte counts. */
+    if (planes && height &&
+        widthBytesLine > (INT_MAX - (int) sizeof(xgi) - 3) / planes / height)
+        return BadAlloc;
+    length = planes && height ? widthBytesLine * height * planes : 0;
 
     xgi.length = bytes_to_int32(length);
     pBuf = ReserveClientOutputSpace(client, length + sizeof(xgi));
