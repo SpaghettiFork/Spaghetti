@@ -639,6 +639,30 @@ glamor_xv_can_reuse_port(glamor_port_private *port_priv, int id, short w, short 
     return ret;
 }
 
+static void
+glamor_xv_crop_planar_upload(glamor_screen_private *glamor_priv,
+                             int width, int height,
+                             int src_x, int src_w,
+                             BoxPtr luma, BoxPtr chroma)
+{
+    /* GLES texture coordinates can use mediump precision. */
+    if (glamor_priv->is_gles ||
+        !glamor_check_fbo_size(glamor_priv, width, height) || (width & 1))
+        return;
+
+    if (src_x < 0 || src_w <= 0 ||
+        src_w >= width || src_x + src_w > width)
+        return;
+
+    /* Round to whole chroma samples and upload one neighbor on each side
+     * for linear filtering. The luma box also covers its filter neighbors.
+     */
+    chroma->x1 = MAX(0, src_x / 2 - 1);
+    chroma->x2 = MIN(chroma->x2, ALIGN(src_x + src_w, 2) / 2 + 1);
+    luma->x1 = chroma->x1 * 2;
+    luma->x2 = chroma->x2 * 2;
+}
+
 int
 glamor_xv_put_image(glamor_port_private *port_priv,
                     DrawablePtr pDrawable,
@@ -762,6 +786,10 @@ glamor_xv_put_image(glamor_port_private *port_priv,
         half_box.y1 = 0;
         half_box.x2 = width >> 1;
         half_box.y2 = (nlines + 1) >> 1;
+
+        glamor_xv_crop_planar_upload(glamor_get_screen_private(pScreen),
+                                     width, height, src_x, src_w,
+                                     &full_box, &half_box);
 
         glamor_upload_boxes(&port_priv->src_pix[0]->drawable, &full_box, 1,
                             0, 0, 0, 0,
