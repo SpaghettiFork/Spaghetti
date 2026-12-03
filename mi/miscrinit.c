@@ -141,11 +141,12 @@ miCloseScreen(ScreenPtr pScreen)
 {
     miScreenPtr pScreenPriv = miGetScreenPriv(pScreen);
 
-    ((*pScreen->DestroyPixmap) ((PixmapPtr) pScreen->devPrivate));
+    if (pScreen->devPrivate) {
+        (*pScreen->DestroyPixmap) (pScreen->devPrivate);
+        pScreen->devPrivate = NULL;
+    }
 
     pScreen->CloseScreen = pScreenPriv->CloseScreen;
-
-    free(pScreenPriv);
 
     if (pScreen->CloseScreen)
         return (*pScreen->CloseScreen) (pScreen);
@@ -256,16 +257,9 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
              VisualRec * visuals        /* supported visuals */
     )
 {
-   miScreenPtr pScreenPriv;
-
-    if (!dixRegisterPrivateKey(&miScreenPrivKeyRec, PRIVATE_SCREEN, 0))
+    if (!dixRegisterPrivateKey(&miScreenPrivKeyRec, PRIVATE_SCREEN,
+                               sizeof(miScreenRec)))
         return FALSE;
-
-    pScreenPriv = calloc(1, sizeof(miScreenRec));
-    if (!pScreenPriv)
-        return FALSE;
-
-    dixSetPrivate(&pScreen->devPrivates, miScreenPrivKey, pScreenPriv);
 
     pScreen->width = xsize;
     pScreen->height = ysize;
@@ -291,6 +285,8 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
 #ifdef MITSHM
         ShmRegisterFbFuncs(pScreen);
 #endif
+        miScreenPtr pScreenPriv = miGetScreenPriv(pScreen);
+
         pScreenPriv->CloseScreen = pScreen->CloseScreen;
         pScreen->CloseScreen = miCloseScreen;
     }
