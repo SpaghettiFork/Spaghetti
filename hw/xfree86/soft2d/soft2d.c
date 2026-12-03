@@ -76,7 +76,8 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
     struct stat st;
     off_t size;
     void *base;
-    int fd;
+    int fd, flags, access;
+    int prot = PROT_READ;
 
     if (!width || !height)
         return FALSE;
@@ -97,6 +98,20 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
     if (fd < 0)
         return FALSE;
 
+    flags = fcntl(fd, F_GETFL);
+    if (flags < 0) {
+        close(fd);
+        return FALSE;
+    }
+
+    access = flags & O_ACCMODE;
+    if (access != O_RDONLY && access != O_RDWR) {
+        close(fd);
+        return FALSE;
+    }
+    if (access == O_RDWR)
+        prot |= PROT_WRITE;
+
     size = lseek(fd, 0, SEEK_END);
     if (size < 0 || (uint64_t) size > SIZE_MAX || end > (uint64_t) size ||
         fstat(fd, &st) < 0) {
@@ -104,7 +119,7 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
         return FALSE;
     }
 
-    base = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    base = mmap(NULL, size, prot, MAP_SHARED, fd, 0);
     if (base == MAP_FAILED) {
         close(fd);
         return FALSE;
@@ -124,6 +139,7 @@ soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
     priv->dma_buf_dev = st.st_dev;
     priv->dma_buf_ino = st.st_ino;
     priv->dma_buf_fd = fd;
+    priv->read_only = access == O_RDONLY;
     return TRUE;
 }
 
@@ -518,18 +534,22 @@ soft2d_fds_from_pixmap(ScreenPtr screen, PixmapPtr pixmap, int *fds,
     first_handle = gbm_bo_get_handle_for_plane(bo, 0).s32;
 #endif
     for (i = 0; i < num; i++) {
+        if (ppriv->read_only) {
+            fds[i] = fcntl(ppriv->dma_buf_fd, F_DUPFD_CLOEXEC, 0);
+        } else {
 #ifdef GBM_BO_FD_FOR_PLANE
-        fds[i] = gbm_bo_get_fd_for_plane(bo, i);
+            fds[i] = gbm_bo_get_fd_for_plane(bo, i);
 #else
-        /* The primary FD can describe other planes that share its handle. */
-        if (i > 0) {
-            int32_t handle = gbm_bo_get_handle_for_plane(bo, i).s32;
+            /* The primary FD can describe other planes that share its handle. */
+            if (i > 0) {
+                int32_t handle = gbm_bo_get_handle_for_plane(bo, i).s32;
 
-            if (first_handle == -1 || handle != first_handle)
-                goto fail;
-        }
-        fds[i] = gbm_bo_get_fd(bo);
+                if (first_handle == -1 || handle != first_handle)
+                    goto fail;
+            }
+            fds[i] = gbm_bo_get_fd(bo);
 #endif
+        }
         if (fds[i] < 0)
             goto fail;
 
@@ -543,6 +563,15 @@ fail:
     while (i > 0)
         close(fds[--i]);
     return 0;
+}
+
+static inline int
+soft2d_export_fd(const struct soft2d_pixmap_priv *priv)
+{
+    if (priv->read_only)
+        return fcntl(priv->dma_buf_fd, F_DUPFD_CLOEXEC, 0);
+    else
+        return gbm_bo_get_fd(priv->bo);
 }
 
 int
@@ -584,7 +613,7 @@ soft2d_shareable_fd_from_pixmap(ScreenPtr screen, PixmapPtr pixmap,
         buffer_size < (uint64_t) pitch * gbm_bo_get_height(bo))
         goto out;
 
-    fd = gbm_bo_get_fd(bo);
+    fd = soft2d_export_fd(ppriv);
     if (fd < 0)
         goto out;
 

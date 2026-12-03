@@ -59,6 +59,7 @@ struct soft2d_pixmap_priv {
     ino_t dma_buf_ino;
     int dma_buf_fd;
     Bool use_modifiers;
+    Bool read_only;
 };
 
 struct soft2d_screen_priv {
@@ -113,6 +114,7 @@ struct soft2d_access_buffer {
 struct soft2d_access {
     struct soft2d_access *previous;
     unsigned count;
+    Bool write_denied;
     struct soft2d_access_buffer buffers[SOFT2D_MAX_ACCESS_BUFFERS];
 };
 
