@@ -604,7 +604,8 @@ ResetCurrentRequest(ClientPtr client)
         if (!needed && client->big_requests) {
             oci->bufptr -= sizeof(xBigReq) - sizeof(xReq);
             *(xReq *) oci->bufptr = *request;
-            ((xBigReq *) oci->bufptr)->length = client->req_len;
+            ((xBigReq *) oci->bufptr)->length = client->req_len +
+                bytes_to_int32(sizeof(xBigReq) - sizeof(xReq));
             if (client->swapped) {
                 swapl(&((xBigReq *) oci->bufptr)->length);
             }
