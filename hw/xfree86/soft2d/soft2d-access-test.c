@@ -277,11 +277,72 @@ test_hard_errors(void)
     REQUIRE(!polls_left && !syncs_left);
 }
 
+static void
+test_read_only_mapping(void)
+{
+    const struct poll_call polls[] = {
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN }, { DESTINATION_FD, POLLOUT, POLLOUT } },
+            .count = 2,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 2,
+        },
+        {
+            .fds = { { ALIAS_FD, POLLOUT, POLLOUT } },
+            .count = 1,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 1,
+        },
+    };
+    const struct sync_call syncs[] = {
+        { SOURCE_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, 0 },
+        { DESTINATION_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, 0 },
+        { DESTINATION_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW, 0 },
+        { SOURCE_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ, 0 },
+        { ALIAS_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, 0 },
+        { ALIAS_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW, 0 },
+    };
+    struct soft2d_access direct = { 0 }, same_scope = { 0 }, nested = { 0 };
+    struct soft2d_access copy = { 0 }, aliases = { 0 };
+
+    source_priv.read_only = TRUE;
+
+    soft2d_add_access(&direct, &source.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(!soft2d_begin_access(&direct));
+
+    soft2d_add_access(&same_scope, &alias.drawable, SOFT2D_READ_WRITE);
+    soft2d_add_access(&same_scope, &source.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(!soft2d_begin_access(&same_scope));
+
+    poll_calls = polls;
+    polls_left = ARRAY_SIZE(polls);
+    sync_calls = syncs;
+    syncs_left = ARRAY_SIZE(syncs);
+
+    soft2d_add_access(&copy, &source.drawable, SOFT2D_READ);
+    soft2d_add_access(&copy, &destination.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(soft2d_begin_access(&copy));
+    REQUIRE(soft2d_end_access(&copy));
+
+    /* A read through one mapping can share a scope with a write through
+     * another, using the writable FD for synchronization. */
+    soft2d_add_access(&aliases, &source.drawable, SOFT2D_READ);
+    soft2d_add_access(&aliases, &alias.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(soft2d_begin_access(&aliases));
+
+    soft2d_add_access(&nested, &source.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(!soft2d_begin_access(&nested));
+    REQUIRE(soft2d_end_access(&aliases));
+    REQUIRE(!polls_left && !syncs_left);
+    source_priv.read_only = FALSE;
+}
+
 int
 main(void)
 {
     test_aliases_and_nested_access();
     test_partial_readiness_and_timeout();
     test_hard_errors();
+    test_read_only_mapping();
     return EXIT_SUCCESS;
 }
