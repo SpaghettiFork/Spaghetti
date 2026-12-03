@@ -95,6 +95,13 @@ static RESTYPE RTFence;
 static struct xorg_list SysCounterList;
 static int SyncNumInvalidCounterWarnings = 0;
 
+typedef struct _SyncCounterUpdate {
+    SyncTriggerList *next;
+    struct _SyncCounterUpdate *previous;
+} SyncCounterUpdate;
+
+static SyncCounterUpdate *syncCounterUpdate;
+
 #define MAX_INVALID_COUNTER_WARNINGS	   5
 
 static const char *WARN_INVALID_COUNTER_COMPARE =
@@ -174,6 +181,14 @@ SyncDeleteTriggerFromSyncObject(SyncTrigger * pTrigger)
 
     while (pCur) {
         if (pCur->pTrigger == pTrigger) {
+            SyncCounterUpdate *update;
+
+            /* Advance any active traversal waiting to visit this node. */
+            for (update = syncCounterUpdate; update; update = update->previous) {
+                if (update->next == pCur)
+                    update->next = pCur->next;
+            }
+
             if (pPrev)
                 pPrev->next = pCur->next;
             else
@@ -724,45 +739,26 @@ SyncUpdateCounter(SyncCounter *pCounter, int64_t newval)
  *  any triggers depending on the counter will be checked.
  */
 void
-SyncChangeCounter(SyncCounter * pCounter, int64_t newval)
+SyncChangeCounter(SyncCounter *pCounter, int64_t newval)
 {
-    SyncTriggerList *ptl, *pnext;
-    int64_t oldval;
+    SyncCounterUpdate update = {
+        .previous = syncCounterUpdate,
+    };
+    SyncTriggerList *ptl;
+    int64_t oldval = SyncUpdateCounter(pCounter, newval);
 
-    oldval = SyncUpdateCounter(pCounter, newval);
+    syncCounterUpdate = &update;
+    for (ptl = pCounter->sync.pTriglist; ptl; ptl = update.next) {
+        SyncTrigger *pTrigger = ptl->pTrigger;
 
-    /* run through triggers to see if any become true */
-    for (ptl = pCounter->sync.pTriglist; ptl; ptl = pnext) {
-        pnext = ptl->next;
-        if ((*ptl->pTrigger->CheckTrigger) (ptl->pTrigger, oldval)) {
-            (*ptl->pTrigger->TriggerFired) (ptl->pTrigger);
-            /* TriggerFired may have called SyncDeleteTriggerFromSyncObject
-             * for sibling triggers in the same Await group, freeing their
-             * trigger list nodes - potentially including pnext. Verify
-             * pnext is still on the counter's trigger list; if not,
-             * restart from the list head.
-             *
-             * Unlike miSyncTriggerFence() we cannot use a do/while
-             * restart loop here: counter trigger lists may contain alarm
-             * triggers which are not removed after firing and would cause
-             * an infinite loop when delta is 0.
-             */
-            if (pnext) {
-                SyncTriggerList *tmp;
-                for (tmp = pCounter->sync.pTriglist; tmp; tmp = tmp->next) {
-                    if (tmp == pnext)
-                        break;
-                }
-                if (!tmp)
-                    pnext = pCounter->sync.pTriglist;
-            }
-        }
+        update.next = ptl->next;
+        if ((*pTrigger->CheckTrigger) (pTrigger, oldval))
+            (*pTrigger->TriggerFired) (pTrigger);
     }
+    syncCounterUpdate = update.previous;
 
-
-    if (IsSystemCounter(pCounter)) {
+    if (IsSystemCounter(pCounter))
         SyncComputeBracketValues(pCounter);
-    }
 }
 
 /* loosely based on dix/events.c/EventSelectForWindow */
