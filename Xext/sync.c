@@ -672,7 +672,6 @@ SyncAwaitTriggerFired(SyncTrigger * pTrigger)
      */
     for (; numwaits; numwaits--, pAwait++) {
         int64_t diff;
-        Bool diffgreater, diffequal;
 
         /* "A CounterNotify event with the destroyed flag set to TRUE is
          *  always generated if the counter for one of the triggers is
@@ -689,16 +688,13 @@ SyncAwaitTriggerFired(SyncTrigger * pTrigger)
             /* "The difference between the counter and the test value is
              *  calculated by subtracting the test value from the value of
              *  the counter."
-             * 
+             *
              * "If the difference lies outside the range for an INT64, an
              *  event is not generated."
              */
             if (checked_int64_subtract(&diff, pCounter->value,
-                                              pAwait->trigger.test_value))
+                                       pAwait->trigger.test_value))
                 continue;
-
-            diffgreater = diff > pAwait->event_threshold;
-            diffequal = diff == pAwait->event_threshold;
 
             /* "If the test-type is PositiveTransition or
              *  PositiveComparison, a CounterNotify event is generated if
@@ -710,13 +706,10 @@ SyncAwaitTriggerFired(SyncTrigger * pTrigger)
 
             if (((pAwait->trigger.test_type == XSyncPositiveComparison ||
                   pAwait->trigger.test_type == XSyncPositiveTransition)
-                 && (diffgreater || diffequal))
-                ||
+                 && diff >= pAwait->event_threshold) ||
                 ((pAwait->trigger.test_type == XSyncNegativeComparison ||
                   pAwait->trigger.test_type == XSyncNegativeTransition)
-                 && (!diffgreater)      /* less or equal */
-                )
-                ) {
+                 && diff <= pAwait->event_threshold)) {
                 ppAwait[num_events++] = pAwait;
             }
         }
