@@ -28,8 +28,8 @@
 #include "dix-config.h"
 
 #include "dumb_bo.h"
+#include "list.h"
 
-#include <assert.h>
 #include <stdbool.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -40,32 +40,35 @@
 #include <xf86drm.h>
 
 struct dumb_bo_handle {
-    struct dumb_bo_handle *next;
+    struct xorg_list link;
     uint32_t handle;
     unsigned refs;
     int fd;
     bool dumb;
 };
 
-static struct dumb_bo_handle *handles;
+static struct xorg_list handles = {
+    .next = &handles,
+    .prev = &handles,
+};
 
 static void
 add_bo_handle(struct dumb_bo_handle *ref, int fd, uint32_t handle, bool dumb)
 {
     *ref = (struct dumb_bo_handle) {
-        .next = handles,
         .handle = handle,
         .refs = 1,
         .fd = fd,
         .dumb = dumb,
     };
-    handles = ref;
+    xorg_list_add(&ref->link, &handles);
 }
 
 struct dumb_bo_handle *
 dumb_bo_import(int fd, int dma_fd, uint32_t *handle)
 {
     struct dumb_bo_handle *new_ref = malloc(sizeof(*new_ref));
+    struct dumb_bo_handle *ref;
 
     if (!new_ref)
         return NULL;
@@ -75,7 +78,7 @@ dumb_bo_import(int fd, int dma_fd, uint32_t *handle)
     }
 
     /* PRIME can return the handle already owned by an alias on this fd. */
-    for (struct dumb_bo_handle *ref = handles; ref; ref = ref->next) {
+    xorg_list_for_each_entry(ref, &handles, link) {
         if (ref->fd == fd && ref->handle == *handle) {
             ref->refs++;
             free(new_ref);
@@ -93,14 +96,7 @@ dumb_bo_unref(struct dumb_bo_handle *ref)
     if (--ref->refs)
         return;
 
-    struct dumb_bo_handle **link = &handles;
-
-    while (*link != ref) {
-        assert(*link);
-        link = &(*link)->next;
-    }
-
-    *link = ref->next;
+    xorg_list_del(&ref->link);
     if (ref->dumb) {
         struct drm_mode_destroy_dumb destroy = { .handle = ref->handle };
 
