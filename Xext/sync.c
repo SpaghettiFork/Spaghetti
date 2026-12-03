@@ -631,7 +631,12 @@ SyncAlarmTriggerFired(SyncTrigger *pTrigger)
 
     /* AlarmNotify carries the old threshold and the new alarm state. */
     SyncSendAlarmNotifyEvents(pAlarm);
-    pTrigger->test_value = new_test_value;
+
+    if (pTrigger->test_value != new_test_value) {
+        pTrigger->test_value = new_test_value;
+        if (IsSystemCounter(pCounter))
+            SyncComputeBracketValues(pCounter);
+    }
 }
 
 /*  This function is called when an Await unblocks, either as a result
