@@ -1990,10 +1990,11 @@ drmmode_shadow_fb_create(xf86CrtcPtr crtc, void *data, int width, int height,
     drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
     drmmode_ptr drmmode = drmmode_crtc->drmmode;
     uint32_t pitch;
-    PixmapPtr pixmap;
+    PixmapPtr pixmap = NULL;
     void *pPixData = NULL;
+    Bool own_data = !data;
 
-    if (!data) {
+    if (own_data) {
         data = drmmode_shadow_fb_allocate(crtc, width, height, bo, fb_id);
         if (!data) {
             xf86DrvMsg(scrn->scrnIndex, X_ERROR,
@@ -2005,7 +2006,7 @@ drmmode_shadow_fb_create(xf86CrtcPtr crtc, void *data, int width, int height,
     if (!drmmode_bo_has_bo(bo)) {
         xf86DrvMsg(scrn->scrnIndex, X_ERROR,
                    "Couldn't allocate shadow pixmap for CRTC\n");
-        return NULL;
+        goto fail;
     }
 
     pPixData = drmmode_bo_map(drmmode, bo);
@@ -2021,12 +2022,17 @@ drmmode_shadow_fb_create(xf86CrtcPtr crtc, void *data, int width, int height,
     if (pixmap == NULL) {
         xf86DrvMsg(scrn->scrnIndex, X_ERROR,
                    "Couldn't allocate shadow pixmap for CRTC\n");
-        return NULL;
+        goto fail;
     }
 
-    drmmode_set_pixmap_bo(drmmode, pixmap, bo);
+    if (!drmmode_set_pixmap_bo(drmmode, pixmap, bo))
+        goto fail;
 
     return pixmap;
+
+ fail:
+    drmmode_shadow_fb_destroy(crtc, pixmap, own_data ? data : NULL, bo, fb_id);
+    return NULL;
 }
 
 static PixmapPtr
