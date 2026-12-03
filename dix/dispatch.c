@@ -491,6 +491,8 @@ Dispatch(void)
 
     nextFreeClientID = 1;
     nClients = 0;
+
+    /* This is needed to track clients between server generations. */
     for (int i = 1; i < currentMaxClients; i++)
         if (clients[i] && !clients[i]->clientGone &&
             clients[i]->clientState == ClientStateRunning)
