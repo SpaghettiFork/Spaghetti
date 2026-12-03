@@ -571,11 +571,21 @@ __glXGetDrawable(__GLXcontext * glxc, GLXDrawable drawId, ClientPtr client,
     return pGlxDraw;
 }
 
-/*****************************************************************************/
+static void
+restore_prev_current(__GLXcontext *prevglxc)
+{
+    if (!prevglxc || prevglxc->isDirect ||
+        !prevglxc->drawPriv || !prevglxc->readPriv)
+        return;
+
+    lastGLContext = prevglxc;
+    if (!(*prevglxc->makeCurrent) (prevglxc))
+        lastGLContext = NULL;
+}
+
 /*
 ** Make an OpenGL context and drawable current.
 */
-
 int
 xorgGlxMakeCurrent(ClientPtr client, GLXContextTag tag, XID drawId, XID readId,
                    XID contextId, GLXContextTag newContextTag)
@@ -636,21 +646,23 @@ xorgGlxMakeCurrent(ClientPtr client, GLXContextTag tag, XID drawId, XID readId,
             need_flush = GL_FALSE;
 #endif
         if (need_flush) {
-            if (!__glXForceCurrent(cl, tag, (int *) &error))
+            if (!__glXForceCurrent(cl, tag, (int *) &error)) {
+                restore_prev_current(prevglxc);
                 return error;
+            }
             glFlush();
         }
 
-        /* Make the previous context not current. */
         if (!(*prevglxc->loseCurrent) (prevglxc))
             return __glXError(GLXBadContext);
 
         lastGLContext = NULL;
-        prevglxc->drawPriv = NULL;
-        prevglxc->readPriv = NULL;
     }
 
     if (glxc) {
+        __GLXdrawable *savedDraw = glxc->drawPriv;
+        __GLXdrawable *savedRead = glxc->readPriv;
+
         glxc->drawPriv = drawPriv;
         glxc->readPriv = readPriv;
 
@@ -659,8 +671,12 @@ xorgGlxMakeCurrent(ClientPtr client, GLXContextTag tag, XID drawId, XID readId,
             lastGLContext = glxc;
             if (!(*glxc->makeCurrent) (glxc)) {
                 lastGLContext = NULL;
-                glxc->drawPriv = NULL;
-                glxc->readPriv = NULL;
+                glxc->drawPriv = savedDraw;
+                glxc->readPriv = savedRead;
+
+                /* Restore the old backend binding if it still has drawables. */
+                restore_prev_current(prevglxc);
+
                 return __glXError(GLXBadContext);
             }
         }
@@ -670,7 +686,9 @@ xorgGlxMakeCurrent(ClientPtr client, GLXContextTag tag, XID drawId, XID readId,
     if (glxc)
         glxc->currentClient = client;
 
-    if (prevglxc) {
+    if (prevglxc && prevglxc != glxc) {
+        prevglxc->drawPriv = NULL;
+        prevglxc->readPriv = NULL;
         prevglxc->currentClient = NULL;
         if (!prevglxc->idExists) {
             FreeResourceByType(prevglxc->id, __glXContextRes, FALSE);
