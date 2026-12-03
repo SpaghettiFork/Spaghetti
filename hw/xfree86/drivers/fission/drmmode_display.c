@@ -821,6 +821,8 @@ crtc_add_dpms_props(drmModeAtomicReq *req, xf86CrtcPtr crtc,
 
         drmmode_ConvertToKMode(crtc->scrn, &kmode, &crtc->mode);
         ret |= drm_mode_ensure_blob(crtc, &kmode);
+        if (ret)
+            return ret;
 
         ret |= crtc_add_prop(req, drmmode_crtc,
                              DRMMODE_CRTC_ACTIVE, 1);
@@ -956,15 +958,20 @@ drmmode_output_dpms_atomic(xf86OutputPtr output, int mode)
     if (!req)
         return 1;
 
-    if (crtc)
-        ret |= crtc_add_dpms_props(req, crtc, mode, NULL);
+    if (crtc) {
+        ret = crtc_add_dpms_props(req, crtc, mode, NULL);
+        if (ret)
+            goto out;
+    }
 
     if (mode == DPMSModeOn) {
         drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
         drmModeModeInfo kmode;
 
         drmmode_ConvertToKMode(crtc->scrn, &kmode, &crtc->mode);
-        ret |= drm_mode_ensure_blob(crtc, &kmode);
+        ret = drm_mode_ensure_blob(crtc, &kmode);
+        if (ret)
+            goto out;
 
         ret |= connector_add_prop(req, drmmode_output,
                                   DRMMODE_CONNECTOR_CRTC_ID,
@@ -982,6 +989,7 @@ drmmode_output_dpms_atomic(xf86OutputPtr output, int mode)
     if (ret == 0)
         ret = drmModeAtomicCommit(ms->fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
 
+ out:
     drmModeAtomicFree(req);
     return ret;
 }
