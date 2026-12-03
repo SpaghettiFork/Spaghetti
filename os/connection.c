@@ -271,7 +271,8 @@ CreateWellKnownSockets(void)
 
         ListenTransFds[i] = fd;
         _XSERVTransSetOption(ListenTransConns[i], TRANS_CLOSEONEXEC, 0);
-        SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL);
+        if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL))
+            FatalError("Cannot monitor listening socket %d\n", fd);
 
         if (!_XSERVTransIsLocal(ListenTransConns[i]))
             DefineSelf (fd);
@@ -326,13 +327,22 @@ ResetWellKnownSockets(void)
 
                 int newfd = _XSERVTransGetConnectionNumber(ListenTransConns[i]);
 
+                /* The old descriptor was closed, so drop its watcher even
+                 * when the replacement reuses the same fd number.
+                 * Otherwise the stale notify_fd makes the re-registration
+                 * below a no-op and the new listener stays unwatched on
+                 * backends that drop closed descriptors. */
+                RemoveNotifyFd(ListenTransFds[i]);
                 ListenTransFds[i] = newfd;
             }
         }
     }
-    for (i = 0; i < ListenTransCount; i++)
-        SetNotifyFd(ListenTransFds[i], EstablishNewConnections, X_NOTIFY_READ,
-                    NULL);
+    for (i = 0; i < ListenTransCount; i++) {
+        int fd = ListenTransFds[i];
+
+        if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL))
+            FatalError("Cannot monitor listening socket %d after reset\n", fd);
+    }
 
     ResetAuthorization();
     ResetHosts(display);
@@ -1053,6 +1063,12 @@ ListenOnOpenFD(int fd, int noxauth)
     if (noxauth)
         ciptr->flags = ciptr->flags | TRANS_NOXAUTH;
 
+    if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL)) {
+        ErrorF("Cannot monitor inherited listening socket %d\n", fd);
+        _XSERVTransCloseForCloning(ciptr);
+        return;
+    }
+
     /* Allocate space to store it */
     ListenTransFds =
         XNFreallocarray(ListenTransFds, ListenTransCount + 1, sizeof(int));
@@ -1063,8 +1079,6 @@ ListenOnOpenFD(int fd, int noxauth)
     /* Store it */
     ListenTransConns[ListenTransCount] = ciptr;
     ListenTransFds[ListenTransCount] = fd;
-
-    SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL);
 
     /* Increment the count */
     ListenTransCount++;
