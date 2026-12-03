@@ -4127,12 +4127,14 @@ RemoveGPUScreen(ScreenPtr pScreen)
         screenInfo.gpuscreens[j] = screenInfo.gpuscreens[j + 1];
         screenInfo.gpuscreens[j]->myNum = j + GPU_SCREEN_OFFSET;
     }
-    screenInfo.numGPUScreens--;
+    screenInfo.gpuscreens[--screenInfo.numGPUScreens] = NULL;
 
     /* this gets freed later in the resource list, but without
      * the screen existing it causes crashes - so remove it here */
     if (pScreen->defColormap)
         FreeResource(pScreen->defColormap, X11_RESTYPE_COLORMAP);
+    dixFreeScreenSpecificPrivates(pScreen);
+    dixFreePrivates(pScreen->devPrivates, PRIVATE_SCREEN);
     free(pScreen);
 
 }
