@@ -253,6 +253,7 @@ long SmartScheduleMaxSlice = SMART_SCHEDULE_MAX_SLICE;
 volatile long SmartScheduleTime;
 int SmartScheduleLatencyLimited = 0;
 static ClientPtr SmartLastClient;
+static CARD32 SmartRecoveryTick[MAXCLIENTS];
 static int SmartLastIndex[SMART_MAX_PRIORITY - SMART_MIN_PRIORITY + 1];
 
 #ifdef SMART_DEBUG
@@ -335,19 +336,19 @@ SmartScheduleClient(void)
     ClientPtr pClient, best = NULL;
     int bestRobin, robin;
     long now = SmartScheduleTime;
-    long idle;
+    CARD32 idle = 2 * (CARD32) SmartScheduleSlice;
     int nready = 0;
 
     bestRobin = 0;
-    idle = 2 * SmartScheduleSlice;
 
     xorg_list_for_each_entry(pClient, &ready_clients, ready) {
         nready++;
 
-        /* Praise clients which haven't run in a while */
-        if ((now - pClient->smart_stop_tick) >= idle) {
-            if (pClient->smart_priority < 0)
-                pClient->smart_priority++;
+        /* Recover at most one priority level per idle interval. */
+        if (pClient->smart_priority < 0 &&
+            (CARD32) now - SmartRecoveryTick[pClient->index] >= idle) {
+            pClient->smart_priority++;
+            SmartRecoveryTick[pClient->index] = now;
         }
 
         /* Figure out where this client sits in the round-robin history. */
@@ -591,8 +592,12 @@ Dispatch(void)
                     break;
                 }
             }
-            if (client == SmartLastClient)
-                client->smart_stop_tick = SmartScheduleTime;
+            if (client == SmartLastClient) {
+                long stop = SmartScheduleTime;
+
+                client->smart_stop_tick = stop;
+                SmartRecoveryTick[client->index] = stop;
+            }
         }
         dispatchException &= ~DE_PRIORITYCHANGE;
     }
@@ -3560,6 +3565,7 @@ InitClient(ClientPtr client, int i, void *ospriv)
     QueryMinMaxKeyCodes(&client->minKC, &client->maxKC);
     client->smart_start_tick = SmartScheduleTime;
     client->smart_stop_tick = SmartScheduleTime;
+    SmartRecoveryTick[i] = client->smart_stop_tick;
     client->clientIds = NULL;
 }
 
