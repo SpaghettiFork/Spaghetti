@@ -330,6 +330,7 @@ mark_client_ungrab(void)
 static ClientPtr
 SmartScheduleClient(void)
 {
+    const int robin_mask = LimitClients - 1;
     ClientPtr pClient, best = NULL;
     int bestRobin, robin;
     long now = SmartScheduleTime;
@@ -350,17 +351,17 @@ SmartScheduleClient(void)
 
         /* Figure out where this client sits in the round-robin history. */
         int prioIdx = pClient->smart_priority - SMART_MIN_PRIORITY;
- 
+
         /* This client outranks everything so far, just take it.
          * No point working out round-robin distance here. */
         if (!best || pClient->priority > best->priority) {
             best = pClient;
-            bestRobin = (pClient->index - SmartLastIndex[prioIdx]) & 0xff;
+            bestRobin = (pClient->index - SmartLastIndex[prioIdx]) & robin_mask;
         }
         /* Same rank as the current best: prefer whoever has waited longer,
          * falling back to round-robin order when that ties too. */
         else if (pClient->priority == best->priority) {
-            robin = (pClient->index - SmartLastIndex[prioIdx]) & 0xff;
+            robin = (pClient->index - SmartLastIndex[prioIdx]) & robin_mask;
             if (pClient->smart_priority > best->smart_priority ||
                 (pClient->smart_priority == best->smart_priority &&
                  robin > bestRobin)) {
