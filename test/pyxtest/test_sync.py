@@ -908,3 +908,129 @@ class TestSyncAlarmValues:
         xclient.send_request(req)
         req = sync.DestroyCounterRequest(opcode, counter_id)
         xclient.send_request(req)
+
+    def test_change_alarm_rejected(self, xserver, sync_xclient):
+        """A ChangeAlarm with an invalid test type returns BadValue.
+
+        The attempted changes to the wait value, delta and events
+        flag must not take effect either: QueryAlarm still shows
+        the alarm's default attributes after the rejection.
+        """
+        xclient, opcode = sync_xclient
+
+        alarm_id = xclient.alloc_id()
+        req = sync.CreateAlarmRequest(opcode, alarm_id, 0, b"")
+        xclient.send_request(req)
+        errors = xclient.flush_responses(timeout=0.5)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+        assert xserver.is_alive, "Xserver crashed during test_change_alarm_rejected setup"
+        assert errors == [], f"Errors during alarm creation: {errors}"
+
+        mask = (
+            sync.SyncCAValue
+            | sync.SyncCATestType
+            | sync.SyncCADelta
+            | sync.SyncCAEvents
+        )
+        values = struct.pack("<I I I I I I", 0, 5, 0xFFFFFFFF, 0, 2, 0)
+        req = sync.ChangeAlarmRequest(opcode, alarm_id, mask, values)
+        xclient.send_request(req)
+        errors = xclient.flush_responses(timeout=1.0)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+
+        assert xserver.is_alive, "Xserver crashed during test_change_alarm_rejected"
+        assert len(errors) == 1, f"Expected one BadValue error, got {errors}"
+        assert errors[0] == X11Errors.BadValue, f"Expected BadValue, got {errors[0]}"
+
+        req = sync.QueryAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+        responses = xclient.flush_responses(timeout=1.0)
+        replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
+
+        assert xserver.is_alive, "Xserver crashed during test_change_alarm_rejected"
+        assert len(replies) > 0, "No reply received for QueryAlarm"
+        reply = sync.QueryAlarmReply.from_bytes(replies[0].data)
+        assert (reply.wait_value_hi, reply.wait_value_lo) == (0, 0), (
+            "Rejected ChangeAlarm changed the wait value to "
+            f"({reply.wait_value_hi}, {reply.wait_value_lo})"
+        )
+        assert reply.test_type == sync.SyncPositiveComparison, (
+            f"Rejected ChangeAlarm changed the test type to {reply.test_type}"
+        )
+        assert (reply.delta_hi, reply.delta_lo) == (0, 1), (
+            "Rejected ChangeAlarm changed the delta to "
+            f"({reply.delta_hi}, {reply.delta_lo})"
+        )
+        assert reply.events == 1, (
+            f"Rejected ChangeAlarm changed the events flag to {reply.events}"
+        )
+
+        req = sync.DestroyAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+
+    def test_servertime_alarm_rearm(self, xserver, sync_xclient):
+        """A relative SERVERTIME alarm rearms by its delta after firing.
+
+        A relative threshold of zero fires immediately. The second
+        AlarmNotify requires a system-counter wakeup at the rearmed
+        threshold, which carries the first threshold plus the delta.
+        """
+        xclient, opcode = sync_xclient
+        ext = xclient.query_extension(Extension.SYNC)
+        alarm_notify_type = ext.first_event + sync.SyncAlarmNotify
+
+        req = sync.ListSystemCountersRequest(opcode)
+        xclient.send_request(req)
+        responses = xclient.flush_responses(timeout=1.0)
+        replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
+
+        assert xserver.is_alive, "Xserver crashed during test_servertime_alarm_rearm setup"
+        assert len(replies) > 0, "No reply received for ListSystemCounters"
+        reply = sync.ListSystemCountersReply.from_bytes(replies[0].data)
+        matches = [c for c in reply.counters if c.name == "SERVERTIME"]
+        assert len(matches) == 1, (
+            "Expected one SERVERTIME system counter, got "
+            f"{[c.name for c in reply.counters]}"
+        )
+        counter_id = matches[0].counter
+
+        period_ms = 50
+        alarm_id = xclient.alloc_id()
+        mask = sync.SyncCACounter | sync.SyncCAValueType | sync.SyncCADelta
+        values = struct.pack("<I I I I", counter_id, sync.SyncRelative, 0, period_ms)
+        req = sync.CreateAlarmRequest(opcode, alarm_id, mask, values)
+        xclient.send_request(req)
+
+        # The alarm rearms every period_ms until destroyed, so events
+        # keep arriving: read them one at a time and stop after two
+        # instead of waiting for the connection to go idle.
+        alarm_values = []
+        deadline = time.monotonic() + 5.0
+        while len(alarm_values) < 2:
+            assert time.monotonic() < deadline, (
+                f"Timed out waiting for two AlarmNotify events, got {alarm_values}"
+            )
+            assert xserver.is_alive, "Xserver crashed during test_servertime_alarm_rearm"
+            response = xclient.recv_response(timeout=0.5)
+            if response is None:
+                continue
+            assert not isinstance(response, X11Error), (
+                f"Error during SERVERTIME alarm test: {response}"
+            )
+            if response.data[0] != alarm_notify_type:
+                continue
+            event = sync.AlarmNotifyEvent.from_bytes(response.data)
+            if event.alarm_id != alarm_id:
+                continue
+            value = event.alarm_value_hi * (1 << 32) + event.alarm_value_lo
+            alarm_values.append(value)
+
+        assert xserver.is_alive, "Xserver crashed during test_servertime_alarm_rearm"
+        assert alarm_values[1] - alarm_values[0] == period_ms, (
+            "Rearmed SERVERTIME thresholds were "
+            f"{alarm_values[0]} and {alarm_values[1]}, expected a difference "
+            f"of {period_ms}"
+        )
+
+        req = sync.DestroyAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
