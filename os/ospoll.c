@@ -430,7 +430,6 @@ ospoll_remove(struct ospoll *ospoll, int fd)
 {
     int pos = ospoll_find(ospoll, fd);
 
-    pos = ospoll_find(ospoll, fd);
     if (pos >= 0) {
 #if POLLSET
         struct ospollfd *osfd = &ospoll->fds[pos];
