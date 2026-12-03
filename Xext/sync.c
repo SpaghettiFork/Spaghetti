@@ -327,13 +327,12 @@ SyncCheckTriggerFence(SyncTrigger * pTrigger, int64_t unused)
 }
 
 static int
-SyncInitTrigger(ClientPtr client, SyncTrigger * pTrigger, XID syncObject,
-                RESTYPE resType, Mask changes)
+SyncPrepareTrigger(ClientPtr client, SyncTrigger *pTrigger, XID syncObject,
+                   RESTYPE resType, Mask changes, SyncObject **pResultSync)
 {
     SyncObject *pSync = pTrigger->pSync;
     SyncCounter *pCounter = NULL;
     int rc;
-    Bool newSyncObject = FALSE;
 
     if (changes & XSyncCACounter) {
         if (syncObject == None)
@@ -412,25 +411,39 @@ SyncInitTrigger(ClientPtr client, SyncTrigger * pTrigger, XID syncObject,
         }
     }
 
-    if (changes & XSyncCACounter) {
-        if (pSync != pTrigger->pSync) { /* new counter for trigger */
-            SyncDeleteTriggerFromSyncObject(pTrigger);
-            pTrigger->pSync = pSync;
-            newSyncObject = TRUE;
-        }
-    }
+    *pResultSync = pSync;
+    return Success;
+}
 
-    /*  we wait until we're sure there are no errors before registering
-     *  a new counter on a trigger
-     */
-    if (newSyncObject) {
+static void
+SyncApplyTriggerObject(SyncTrigger *pTrigger, SyncObject *pSync)
+{
+    if (pSync != pTrigger->pSync) {
+        SyncDeleteTriggerFromSyncObject(pTrigger);
+        pTrigger->pSync = pSync;
         SyncAddTriggerToSyncObject(pTrigger);
     }
-    else if (pCounter && IsSystemCounter(pCounter)) {
-        SyncComputeBracketValues(pCounter);
-    }
+    else if (pSync && pSync->type == SYNC_COUNTER) {
+        SyncCounter *pCounter = (SyncCounter *) pSync;
 
-    return Success;
+        if (IsSystemCounter(pCounter))
+            SyncComputeBracketValues(pCounter);
+    }
+}
+
+static int
+SyncInitTrigger(ClientPtr client, SyncTrigger *pTrigger, XID syncObject,
+                RESTYPE resType, Mask changes)
+{
+    SyncObject *pSync;
+    int status;
+
+    status = SyncPrepareTrigger(client, pTrigger, syncObject, resType, changes,
+                                &pSync);
+    if (status == Success)
+        SyncApplyTriggerObject(pTrigger, pSync);
+
+    return status;
 }
 
 /*  AlarmNotify events happen in response to actions taken on an Alarm or
@@ -790,7 +803,7 @@ SyncChangeCounter(SyncCounter * pCounter, int64_t newval)
 }
 
 /* loosely based on dix/events.c/EventSelectForWindow */
-static Bool
+static int
 SyncEventSelectForAlarm(SyncAlarm * pAlarm, ClientPtr client, Bool wantevents)
 {
     SyncAlarmClientList *pClients;
@@ -860,6 +873,7 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
     XSyncCounter counter;
     Mask origmask = mask;
     SyncTrigger trigger;
+    SyncObject *pSync;
     Bool select_events_changed = FALSE;
     Bool select_events_value = FALSE;
     int64_t delta;
@@ -875,13 +889,13 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
         switch (index2) {
         case XSyncCACounter:
             mask &= ~XSyncCACounter;
-            /* sanity check in SyncInitTrigger */
+            /* sanity check in SyncPrepareTrigger */
             counter = *values++;
             break;
 
         case XSyncCAValueType:
             mask &= ~XSyncCAValueType;
-            /* sanity check in SyncInitTrigger */
+            /* sanity check in SyncPrepareTrigger */
             trigger.value_type = *values++;
             break;
 
@@ -893,7 +907,7 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
 
         case XSyncCATestType:
             mask &= ~XSyncCATestType;
-            /* sanity check in SyncInitTrigger */
+            /* sanity check in SyncPrepareTrigger */
             trigger.test_type = *values++;
             break;
 
@@ -919,12 +933,6 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
         }
     }
 
-    if (select_events_changed) {
-        status = SyncEventSelectForAlarm(pAlarm, client, select_events_value);
-        if (status != Success)
-            return status;
-    }
-
     /* "If the test-type is PositiveComparison or PositiveTransition
      *  and delta is less than zero, or if the test-type is
      *  NegativeComparison or NegativeTransition and delta is
@@ -943,12 +951,20 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
         }
     }
 
-    /* postpone this until now, when we're sure nothing else can go wrong */
+    status = SyncPrepareTrigger(client, &trigger, counter, RTCounter,
+                                origmask & XSyncCAAllTrigger, &pSync);
+    if (status != Success)
+        return status;
+
+    if (select_events_changed) {
+        status = SyncEventSelectForAlarm(pAlarm, client, select_events_value);
+        if (status != Success)
+            return status;
+    }
+
     pAlarm->delta = delta;
     pAlarm->trigger = trigger;
-    if ((status = SyncInitTrigger(client, &pAlarm->trigger, counter, RTCounter,
-                                  origmask & XSyncCAAllTrigger)) != Success)
-        return status;
+    SyncApplyTriggerObject(&pAlarm->trigger, pSync);
 
     /* XXX spec does not really say to do this - needs clarification */
     pAlarm->state = XSyncAlarmActive;
