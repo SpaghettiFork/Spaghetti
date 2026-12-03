@@ -96,6 +96,7 @@ static struct xorg_list SysCounterList;
 static int SyncNumInvalidCounterWarnings = 0;
 
 typedef struct _SyncCounterUpdate {
+    SyncCounter *counter;
     SyncTriggerList *next;
     struct _SyncCounterUpdate *previous;
 } SyncCounterUpdate;
@@ -742,6 +743,7 @@ void
 SyncChangeCounter(SyncCounter *pCounter, int64_t newval)
 {
     SyncCounterUpdate update = {
+        .counter = pCounter,
         .previous = syncCounterUpdate,
     };
     SyncTriggerList *ptl;
@@ -1084,6 +1086,13 @@ SyncComputeBracketValues(SyncCounter * pCounter)
 
     if (!pCounter)
         return;
+
+    /* SyncChangeCounter recalculates the brackets after its callbacks. */
+    for (SyncCounterUpdate *update = syncCounterUpdate; update;
+         update = update->previous) {
+        if (update->counter == pCounter)
+            return;
+    }
 
     psci = pCounter->pSysCounterInfo;
     ct = pCounter->pSysCounterInfo->counterType;
