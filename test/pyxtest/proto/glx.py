@@ -14,6 +14,14 @@ GLXMakeCurrent = 5
 GLXQueryVersion = 7
 GLXMakeContextCurrent = 26
 GLXChangeDrawableAttributes = 30
+GLXVendorPrivate = 16
+
+# GLX vendor-private request codes (X_GLXvop_*)
+GLXvopSwapIntervalSGI = 65536
+
+# GLX error codes (relative to the GLX extension error base)
+GLXBadContext = 0
+GLXUnsupportedPrivateRequest = 8
 
 # GLX drawable attribute keys
 GLX_EVENT_MASK = 0x801F
@@ -199,6 +207,35 @@ class ChangeDrawableAttributesRequest:
             num_attribs,
         )
         return header + self.attribs + b"\x00" * pad_len
+
+
+@dataclass
+class SwapIntervalSGIRequest:
+    """GLX VendorPrivate SwapIntervalSGI request (16 bytes).
+
+    Wire format (xGLXVendorPrivateReq followed by the interval):
+        CARD8  reqType     (GLX major opcode)
+        CARD8  glxCode     (16, X_GLXVendorPrivate)
+        CARD16 length      (4)
+        CARD32 vendorCode  (65536, X_GLXvop_SwapIntervalSGI)
+        CARD32 contextTag
+        CARD32 interval
+    """
+
+    opcode: int
+    context_tag: int
+    interval: int = 1
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        return struct.pack(
+            f"{byte_order}BBH IIi",
+            self.opcode,
+            GLXVendorPrivate,
+            4,  # length = 4 words
+            GLXvopSwapIntervalSGI,
+            self.context_tag,
+            self.interval,
+        )
 
 
 @dataclass
