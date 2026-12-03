@@ -3304,13 +3304,10 @@ ProcKillClient(ClientPtr client)
 
     rc = dixLookupClient(&killclient, stuff->id, client, DixDestroyAccess);
     if (rc == Success) {
-        CloseDownClient(killclient);
-        if (client == killclient) {
-            /* force yield and return Success, so that Dispatch()
-             * doesn't try to touch client
-             */
-            isItTimeToYield = TRUE;
-        }
+        if (client == killclient)
+            MarkClientException(client);
+        else
+            CloseDownClient(killclient);
         return Success;
     }
     else
