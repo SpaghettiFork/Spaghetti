@@ -43,19 +43,23 @@ ftrace_ready(void)
 }
 
 static void _X_ATTRIBUTE_PRINTF(1, 0)
-ftrace_write(const char *f, va_list args)
+ftrace_write(const char *f, va_list args, const char *phase, unsigned long ctx)
 {
     char buf[1024];
+    int length;
 
     if (_X_UNLIKELY(!trace_marker_file))
         return;
 
-    if (vsnprintf(buf, sizeof(buf), f, args) < 0)
+    length = vsnprintf(buf, sizeof(buf), f, args);
+    if (length < 0)
         return;
 
-    fprintf(trace_marker_file, "%s", buf);
-    fflush(trace_marker_file);
+    if (phase && (size_t) length < sizeof(buf))
+        snprintf(buf + length, sizeof(buf) - length, " (%s_ctx=%lu)", phase, ctx);
 
+    fputs(buf, trace_marker_file);
+    fflush(trace_marker_file);
 }
 
 void _X_ATTRIBUTE_PRINTF(1, 2)
@@ -64,7 +68,7 @@ ftrace_print(const char *f, ...)
     va_list args;
 
     va_start(args, f);
-    ftrace_write(f, args);
+    ftrace_write(f, args, NULL, 0);
     va_end(args);
 }
 
@@ -72,76 +76,56 @@ void _X_ATTRIBUTE_PRINTF(2, 3)
 ftrace_print_begin(unsigned long ctx, const char *f, ...)
 {
     va_list args;
-    char *f_ctx;
 
-    f_ctx = malloc(strlen(f) + 30);
-
-    if (sprintf(f_ctx, "%s (begin_ctx=%lu)", f, ctx) > 0) {
-        va_start(args, f);
-        ftrace_write(f_ctx, args);
-        va_end(args);
-    }
-    free(f_ctx);
+    va_start(args, f);
+    ftrace_write(f, args, "begin", ctx);
+    va_end(args);
 }
 
 void _X_ATTRIBUTE_PRINTF(2, 3)
 ftrace_print_end(unsigned long ctx, const char *f, ...)
 {
     va_list args;
-    char *f_ctx;
 
-    f_ctx = malloc(strlen(f) + 30);
-
-    if (sprintf(f_ctx, "%s (end_ctx=%lu)", f, ctx) > 0) {
-        va_start(args, f);
-        ftrace_write(f_ctx, args);
-        va_end(args);
-    }
-    free(f_ctx);
+    va_start(args, f);
+    ftrace_write(f, args, "end", ctx);
+    va_end(args);
 }
 
-static char*
+static char *
 ftrace_get_word(const char *line, int index)
 {
-    char delimiter[2] = " ";
-    char *ptr, *linecpy, *ret;
-    int i = 0;
+    const char spaces[] = " \t\n";
 
-    linecpy = malloc(strlen(line) + 1);
-    strcpy(linecpy, line);
+    for (int i = 0; i <= index; i++) {
+        size_t length;
 
-    ptr = strtok(linecpy, delimiter);
-
-    while (ptr && i <= index) {
-        if (i == index) {
-            ret = malloc(strlen(ptr) + 1);
-            strcpy(ret, ptr);
-            free(linecpy);
-            return ret;
-        }
-        ptr = strtok(NULL, delimiter);
-        i++;
+        line += strspn(line, spaces);
+        length = strcspn(line, spaces);
+        if (!length)
+            return NULL;
+        if (i == index)
+            return strndup(line, length);
+        line += length;
     }
-    free(linecpy);
     return NULL;
 }
 
 static Bool
 ftrace_set_trace_marker_file(char *line, Bool tracing)
 {
-    char ftrace_path[MAX_PATH_LENGTH] = {};
-    const char path_add_tracing[] = "/trace_marker";
-    const char path_add[] = "/tracing/trace_marker";
-    const int max_path_len = MAX_PATH_LENGTH - strlen(tracing ? path_add_tracing : path_add);
-    char *path;
+    char ftrace_path[MAX_PATH_LENGTH];
+    const char *suffix = tracing ? "/trace_marker" : "/tracing/trace_marker";
+    char *path = ftrace_get_word(line, 1);
+    int length;
 
-    path = ftrace_get_word(line, 1);
-    if (!path || strlen(path) > max_path_len)
+    if (!path)
         return FALSE;
 
-    strcpy(ftrace_path, path);
+    length = snprintf(ftrace_path, sizeof(ftrace_path), "%s%s", path, suffix);
     free(path);
-    strcat(ftrace_path, tracing ? path_add_tracing : path_add);
+    if (length < 0 || (size_t) length >= sizeof(ftrace_path))
+        return FALSE;
 
     trace_marker_file = fopen(ftrace_path, "w");
     return trace_marker_file != NULL;
