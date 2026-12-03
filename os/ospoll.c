@@ -502,76 +502,72 @@ epoll_mod(struct ospoll *ospoll, struct ospollfd *osfd)
 #endif
 
 void
-ospoll_listen(struct ospoll *ospoll, int fd, int xevents)
+ospoll_change_events(struct ospoll *ospoll, int fd, int listen, int mute)
 {
+    if (!(listen | mute))
+        return;
+
     int pos = ospoll_find(ospoll, fd);
 
-    if (pos >= 0) {
+    if (pos < 0)
+        return;
+
 #if POLLSET
-        struct poll_ctl ctl = { .cmd = PS_MOD, .fd = fd };
-        if (xevents & X_NOTIFY_READ) {
-            ctl.events |= POLLIN;
-            ospoll->fds[pos].revents &= ~POLLIN;
-        }
-        if (xevents & X_NOTIFY_WRITE) {
-            ctl.events |= POLLOUT;
-            ospoll->fds[pos].revents &= ~POLLOUT;
-        }
+    struct ospollfd *osfd = &ospoll->fds[pos];
+    struct poll_ctl ctl = { .cmd = PS_MOD, .fd = fd };
+    int events;
+
+    osfd->xevents = (osfd->xevents | listen) & ~mute;
+    events = listen;
+    if (mute) {
+        ctl.cmd = PS_DELETE;
         pollset_ctl(ospoll->ps, &ctl, 1);
-        ospoll->fds[pos].xevents |= xevents;
+        ctl.cmd = PS_ADD;
+        events = osfd->xevents;
+    }
+    if (listen & X_NOTIFY_READ)
+        osfd->revents &= ~POLLIN;
+    if (listen & X_NOTIFY_WRITE)
+        osfd->revents &= ~POLLOUT;
+    if (events & X_NOTIFY_READ)
+        ctl.events |= POLLIN;
+    if (events & X_NOTIFY_WRITE)
+        ctl.events |= POLLOUT;
+    if (ctl.events)
+        pollset_ctl(ospoll->ps, &ctl, 1);
 #endif
 #if EPOLL || PORT
-        struct ospollfd *osfd = ospoll->fds[pos];
-        osfd->xevents |= xevents;
-        epoll_mod(ospoll, osfd);
+    struct ospollfd *osfd = ospoll->fds[pos];
+
+    osfd->xevents = (osfd->xevents | listen) & ~mute;
+    epoll_mod(ospoll, osfd);
 #endif
 #if POLL
-        if (xevents & X_NOTIFY_READ) {
-            ospoll->fds[pos].events |= POLLIN;
-            ospoll->osfds[pos].revents &= ~POLLIN;
-        }
-        if (xevents & X_NOTIFY_WRITE) {
-            ospoll->fds[pos].events |= POLLOUT;
-            ospoll->osfds[pos].revents &= ~POLLOUT;
-        }
-#endif
+    if (listen & X_NOTIFY_READ) {
+        ospoll->fds[pos].events |= POLLIN;
+        ospoll->osfds[pos].revents &= ~POLLIN;
     }
+    if (listen & X_NOTIFY_WRITE) {
+        ospoll->fds[pos].events |= POLLOUT;
+        ospoll->osfds[pos].revents &= ~POLLOUT;
+    }
+    if (mute & X_NOTIFY_READ)
+        ospoll->fds[pos].events &= ~POLLIN;
+    if (mute & X_NOTIFY_WRITE)
+        ospoll->fds[pos].events &= ~POLLOUT;
+#endif
+}
+
+void
+ospoll_listen(struct ospoll *ospoll, int fd, int xevents)
+{
+    ospoll_change_events(ospoll, fd, xevents, 0);
 }
 
 void
 ospoll_mute(struct ospoll *ospoll, int fd, int xevents)
 {
-    int pos = ospoll_find(ospoll, fd);
-
-    if (pos >= 0) {
-#if POLLSET
-        struct ospollfd *osfd = &ospoll->fds[pos];
-        osfd->xevents &= ~xevents;
-        struct poll_ctl ctl = { .cmd = PS_DELETE, .fd = fd };
-        pollset_ctl(ospoll->ps, &ctl, 1);
-        if (osfd->xevents) {
-            ctl.cmd = PS_ADD;
-            if (osfd->xevents & X_NOTIFY_READ) {
-                ctl.events |= POLLIN;
-            }
-            if (osfd->xevents & X_NOTIFY_WRITE) {
-                ctl.events |= POLLOUT;
-            }
-            pollset_ctl(ospoll->ps, &ctl, 1);
-        }
-#endif
-#if EPOLL || PORT
-        struct ospollfd *osfd = ospoll->fds[pos];
-        osfd->xevents &= ~xevents;
-        epoll_mod(ospoll, osfd);
-#endif
-#if POLL
-        if (xevents & X_NOTIFY_READ)
-            ospoll->fds[pos].events &= ~POLLIN;
-        if (xevents & X_NOTIFY_WRITE)
-            ospoll->fds[pos].events &= ~POLLOUT;
-#endif
-    }
+    ospoll_change_events(ospoll, fd, 0, xevents);
 }
 
 

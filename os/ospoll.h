@@ -100,6 +100,17 @@ void
 ospoll_mute(struct ospoll *ospoll, int fd, int xevents);
 
 /**
+ * Apply additions and removals to the event interest in one lookup.
+ * 
+ * @param       ospoll          ospoll monitoring fd
+ * @param       fd              File descriptor to change
+ * @param       listen          Event mask to add to the current interest
+ * @param       mute            Event mask to remove from the current interest
+ */
+void
+ospoll_change_events(struct ospoll *ospoll, int fd, int listen, int mute);
+
+/**
  * Wait for events
  *
  * @param       ospoll          ospoll to wait on
