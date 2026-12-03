@@ -336,6 +336,7 @@ SmartScheduleClient(void)
     ClientPtr pClient, best = NULL;
     int bestRobin, robin;
     long now = SmartScheduleTime;
+    CARD32 recovery_now = GetTimeInMillis();
     CARD32 idle = 2 * (CARD32) SmartScheduleSlice;
     int nready = 0;
 
@@ -346,9 +347,9 @@ SmartScheduleClient(void)
 
         /* Recover at most one priority level per idle interval. */
         if (pClient->smart_priority < 0 &&
-            (CARD32) now - SmartRecoveryTick[pClient->index] >= idle) {
+            recovery_now - SmartRecoveryTick[pClient->index] >= idle) {
             pClient->smart_priority++;
-            SmartRecoveryTick[pClient->index] = now;
+            SmartRecoveryTick[pClient->index] = recovery_now;
         }
 
         /* Figure out where this client sits in the round-robin history. */
@@ -596,7 +597,7 @@ Dispatch(void)
                 long stop = SmartScheduleTime;
 
                 client->smart_stop_tick = stop;
-                SmartRecoveryTick[client->index] = stop;
+                SmartRecoveryTick[client->index] = GetTimeInMillis();
             }
         }
         dispatchException &= ~DE_PRIORITYCHANGE;
@@ -3576,7 +3577,7 @@ InitClient(ClientPtr client, int i, void *ospriv)
     QueryMinMaxKeyCodes(&client->minKC, &client->maxKC);
     client->smart_start_tick = SmartScheduleTime;
     client->smart_stop_tick = SmartScheduleTime;
-    SmartRecoveryTick[i] = client->smart_stop_tick;
+    SmartRecoveryTick[i] = GetTimeInMillis();
     client->clientIds = NULL;
 }
 
