@@ -3039,9 +3039,8 @@ drmmode_output_set_property(xf86OutputPtr output, Atom property,
                 return FALSE;
             val = *(uint32_t *) value->data;
 
-            drmModeConnectorSetProperty(drmmode->fd, drmmode_output->output_id,
-                                        p->mode_prop->prop_id, (uint64_t) val);
-            return TRUE;
+            return drmModeConnectorSetProperty(drmmode->fd, drmmode_output->output_id,
+                                               p->mode_prop->prop_id, (uint64_t) val) == 0;
         }
         else if (p->mode_prop->flags & DRM_MODE_PROP_ENUM) {
             Atom atom;
@@ -3058,13 +3057,13 @@ drmmode_output_set_property(xf86OutputPtr output, Atom property,
             /* search for matching name string, then set its value down */
             for (j = 0; j < p->mode_prop->count_enums; j++) {
                 if (!strcmp(p->mode_prop->enums[j].name, name)) {
-                    drmModeConnectorSetProperty(drmmode->fd,
-                                                drmmode_output->output_id,
-                                                p->mode_prop->prop_id,
-                                                p->mode_prop->enums[j].value);
-                    return TRUE;
+                    return drmModeConnectorSetProperty(drmmode->fd,
+                                                       drmmode_output->output_id,
+                                                       p->mode_prop->prop_id,
+                                                       p->mode_prop->enums[j].value) == 0;
                 }
             }
+            return FALSE;
         }
     }
 
