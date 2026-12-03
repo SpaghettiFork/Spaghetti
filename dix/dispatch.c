@@ -4020,26 +4020,22 @@ static int init_screen(ScreenPtr pScreen, int i, Bool gpu)
     return 0;
 }
 
-int
-AddScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
-                           int /*argc */ ,
-                           char **      /*argv */
-          ), int argc, char **argv)
+static int
+AddScreenInternal(Bool (*init)(ScreenPtr, int, char **), int argc, char **argv,
+                  ScreenPtr *screens, int *count, int limit, Bool gpu)
 {
-
-    int i;
+    int i = *count;
     ScreenPtr pScreen;
-    Bool ret;
+    int ret;
 
-    i = screenInfo.numScreens;
-    if (i == MAXSCREENS)
+    if (i == limit)
         return -1;
 
     pScreen = (ScreenPtr) calloc(1, sizeof(ScreenRec));
     if (!pScreen)
         return -1;
 
-    ret = init_screen(pScreen, i, FALSE);
+    ret = init_screen(pScreen, i, gpu);
     if (ret != 0) {
         free(pScreen);
         return ret;
@@ -4052,15 +4048,15 @@ AddScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
        any of the strings pointed to by argv.  They may be passed to
        multiple screens.
      */
-    screenInfo.screens[i] = pScreen;
-    screenInfo.numScreens++;
+    screens[i] = pScreen;
+    (*count)++;
 
-    if (!(*pfnInit) (pScreen, argc, argv)) {
+    if (!(*init) (pScreen, argc, argv)) {
         dixFreeScreenSpecificPrivates(pScreen);
         dixFreePrivates(pScreen->devPrivates, PRIVATE_SCREEN);
         free(pScreen);
-        screenInfo.screens[i] = NULL;
-        screenInfo.numScreens--;
+        screens[i] = NULL;
+        (*count)--;
         return -1;
     }
 
@@ -4070,53 +4066,17 @@ AddScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
 }
 
 int
-AddGPUScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
-                              int /*argc */ ,
-                              char **      /*argv */
-                              ),
-             int argc, char **argv)
+AddScreen(Bool (*init)(ScreenPtr, int, char **), int argc, char **argv)
 {
-    int i;
-    ScreenPtr pScreen;
-    Bool ret;
+    return AddScreenInternal(init, argc, argv, screenInfo.screens,
+                             &screenInfo.numScreens, MAXSCREENS, FALSE);
+}
 
-    i = screenInfo.numGPUScreens;
-    if (i == MAXGPUSCREENS)
-        return -1;
-
-    pScreen = (ScreenPtr) calloc(1, sizeof(ScreenRec));
-    if (!pScreen)
-        return -1;
-
-    ret = init_screen(pScreen, i, TRUE);
-    if (ret != 0) {
-        free(pScreen);
-        return ret;
-    }
-
-    /* This is where screen specific stuff gets initialized.  Load the
-       screen structure, call the hardware, whatever.
-       This is also where the default colormap should be allocated and
-       also pixel values for blackPixel, whitePixel, and the cursor
-       Note that InitScreen is NOT allowed to modify argc, argv, or
-       any of the strings pointed to by argv.  They may be passed to
-       multiple screens.
-     */
-    screenInfo.gpuscreens[i] = pScreen;
-    screenInfo.numGPUScreens++;
-
-    if (!(*pfnInit) (pScreen, argc, argv)) {
-        dixFreeScreenSpecificPrivates(pScreen);
-        dixFreePrivates(pScreen->devPrivates, PRIVATE_SCREEN);
-        free(pScreen);
-        screenInfo.gpuscreens[i] = NULL;
-        screenInfo.numGPUScreens--;
-        return -1;
-    }
-
-    update_desktop_dimensions();
-
-    return i;
+int
+AddGPUScreen(Bool (*init)(ScreenPtr, int, char **), int argc, char **argv)
+{
+    return AddScreenInternal(init, argc, argv, screenInfo.gpuscreens,
+                             &screenInfo.numGPUScreens, MAXGPUSCREENS, TRUE);
 }
 
 void
