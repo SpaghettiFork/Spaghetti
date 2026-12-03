@@ -629,10 +629,12 @@ AllocNewConnection(XtransConnInfo trans_conn, int fd, CARD32 conn_time)
         return NullClient;
     }
     client->local = ComputeLocalClient(client);
-    ospoll_add(server_poll, fd,
-               ospoll_trigger_edge,
-               ClientReady,
-               client);
+    if (!ospoll_add(server_poll, fd, ospoll_trigger_edge, ClientReady, client)) {
+        /* Return the transport to EstablishNewConnections for rejection. */
+        oc->trans_conn = NULL;
+        CloseDownClient(client);
+        return NullClient;
+    }
     set_poll_client(client);
 
 #ifdef DEBUG
@@ -832,10 +834,10 @@ SetNotifyFd(int fd, NotifyFdProcPtr notify, int mask, void *data)
         n = calloc(1, sizeof (struct notify_fd));
         if (!n)
             return FALSE;
-        ospoll_add(server_poll, fd,
-                   ospoll_trigger_level,
-                   HandleNotifyFd,
-                   n);
+        if (!ospoll_add(server_poll, fd, ospoll_trigger_level, HandleNotifyFd, n)) {
+            free(n);
+            return FALSE;
+        }
     }
 
     if (mask == 0) {
