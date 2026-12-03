@@ -84,8 +84,14 @@ ContextGone(__GLXcontext * cx, XID id)
     return TRUE;
 }
 
-static __GLXcontext *glxPendingDestroyContexts;
-static __GLXcontext *glxAllContexts;
+static struct xorg_list glxPendingDestroyContexts = {
+    .next = &glxPendingDestroyContexts,
+    .prev = &glxPendingDestroyContexts,
+};
+static struct xorg_list glxAllContexts = {
+    .next = &glxAllContexts,
+    .prev = &glxAllContexts,
+};
 static int glxBlockClients;
 
 /*
@@ -109,7 +115,7 @@ DrawableGone(__GLXdrawable * glxPriv, XID xid)
         /* otherwise this window was implicitly created by MakeCurrent */
     }
 
-    for (c = glxAllContexts; c; c = c->next) {
+    xorg_list_for_each_entry(c, &glxAllContexts, link) {
         if (c->drawPriv == glxPriv || c->readPriv == glxPriv) {
             (*c->loseCurrent) (c);
             lastGLContext = NULL;
@@ -140,26 +146,8 @@ __glXAddContext(__GLXcontext * cx)
 	return FALSE;
     }
 
-    cx->next = glxAllContexts;
-    glxAllContexts = cx;
+    xorg_list_add(&cx->link, &glxAllContexts);
     return TRUE;
-}
-
-static void
-__glXRemoveFromContextList(__GLXcontext * cx)
-{
-    __GLXcontext *c, *prev;
-
-    if (cx == glxAllContexts)
-        glxAllContexts = cx->next;
-    else {
-        prev = glxAllContexts;
-        for (c = glxAllContexts; c; c = c->next) {
-            if (c == cx)
-                prev->next = c->next;
-            prev = c;
-        }
-    }
 }
 
 /*
@@ -171,7 +159,7 @@ __glXFreeContext(__GLXcontext * cx)
     if (cx->idExists || cx->currentClient)
         return GL_FALSE;
 
-    __glXRemoveFromContextList(cx);
+    xorg_list_del(&cx->link);
 
     free(cx->feedbackBuf);
     free(cx->selectBuf);
@@ -188,8 +176,7 @@ __glXFreeContext(__GLXcontext * cx)
         cx->destroy(cx);
     }
     else {
-        cx->next = glxPendingDestroyContexts;
-        glxPendingDestroyContexts = cx;
+        xorg_list_add(&cx->link, &glxPendingDestroyContexts);
     }
 
     return GL_TRUE;
@@ -650,12 +637,10 @@ glxResumeClients(void)
             AttendClient(clients[i]);
     }
 
-    for (cx = glxPendingDestroyContexts; cx != NULL; cx = next) {
-        next = cx->next;
-
+    xorg_list_for_each_entry_safe(cx, next, &glxPendingDestroyContexts, link) {
+        xorg_list_del(&cx->link);
         cx->destroy(cx);
     }
-    glxPendingDestroyContexts = NULL;
 }
 
 static glx_gpa_proc _get_proc_address;
