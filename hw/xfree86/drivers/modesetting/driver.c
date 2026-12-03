@@ -1698,13 +1698,15 @@ CreateScreenResources(ScreenPtr pScreen)
     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
     modesettingPtr ms = modesettingPTR(pScrn);
     PixmapPtr rootPixmap;
-    Bool ret;
     void *pixels = NULL;
     int err;
 
     pScreen->CreateScreenResources = ms->createScreenResources;
-    ret = pScreen->CreateScreenResources(pScreen);
+    Bool ret = pScreen->CreateScreenResources(pScreen);
     pScreen->CreateScreenResources = CreateScreenResources;
+
+    if (!ret)
+        return FALSE;
 
     if (!drmmode_set_desired_modes(pScrn, &ms->drmmode, pScrn->is_gpu, FALSE))
         return FALSE;
@@ -1775,7 +1777,7 @@ CreateScreenResources(ScreenPtr pScreen)
                                sizeof(struct ms_async_flip_priv)))
             return FALSE;
 
-    return ret;
+    return TRUE;
 }
 
 static Bool
