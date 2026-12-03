@@ -171,6 +171,69 @@ class TestGLXChangeDrawableAttributesSwap:
         )
 
 
+class TestGLXSwapIntervalSGISwap:
+    """SwapIntervalSGI must decode the context tag for swapped clients.
+
+    The vendor-private dispatcher leaves the request buffer in wire
+    byte order, so the swapped entry point must byte-swap
+    contextTag before looking it up.  Without the decode the swapped
+    tag fails lookup and the server returns GLXBadContext; with it,
+    lookup succeeds and processing reaches the glamor screen, whose
+    swapInterval handler is NULL, returning
+    GLXUnsupportedPrivateRequest instead.  The distinct downstream
+    error proves the tag was decoded.
+    """
+
+    @pytest.mark.swapped_client
+    def test_swapped_tag_decoded(self, xserver, xclient_swapped):
+        conn = xclient_swapped
+
+        ext = conn.query_extension(Extension.GLX)
+        if not ext:
+            pytest.skip("GLX extension not available")
+
+        # Create a direct context on the root visual.
+        ctx_id = conn.alloc_id()
+        req = glx.CreateContextRequest(
+            opcode=ext.opcode,
+            context_id=ctx_id,
+            visual=conn.root_visual,
+            screen=0,
+            share_list=0,
+            is_direct=1,
+        )
+        conn.send_request(req.to_bytes(">"))
+        resp = conn.recv_response(timeout=2.0)
+        if isinstance(resp, X11Error):
+            pytest.skip("GLX CreateContext failed")
+
+        # MakeCurrent to obtain the context tag (swapped on the wire).
+        req = glx.MakeCurrentRequest(
+            opcode=ext.opcode,
+            drawable=conn.root_window,
+            context_id=ctx_id,
+            old_context_tag=0,
+        )
+        conn.send_request(req.to_bytes(">"))
+        resp = conn.recv_response(timeout=2.0)
+        if isinstance(resp, X11Error):
+            pytest.skip("GLX MakeCurrent failed")
+        (tag,) = struct.unpack_from(">I", resp.data, 8)
+        assert tag != 0
+
+        req = glx.SwapIntervalSGIRequest(
+            opcode=ext.opcode,
+            context_tag=tag,
+            interval=1,
+        )
+        conn.send_request(req.to_bytes(">"))
+        error = conn.recv_response(timeout=2.0)
+        assert isinstance(error, X11Error), error
+        assert error.error_code == (
+            ext.first_error + glx.GLXUnsupportedPrivateRequest
+        )
+
+
 class TestGLXRenderLarge:
     """Tests for GLX RenderLarge buffer overflow."""
 
