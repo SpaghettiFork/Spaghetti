@@ -126,6 +126,18 @@ SysCounterGetPrivate(SyncCounter *counter)
     return counter->pSysCounterInfo ? counter->pSysCounterInfo->private : NULL;
 }
 
+static inline int64_t
+SyncValueFromWords(CARD32 high, CARD32 low)
+{
+    const int64_t word_base = INT64_C(1) << 32;
+    int64_t signed_high = high;
+
+    if (high > INT32_MAX)
+        signed_high -= word_base;
+
+    return signed_high * word_base + low;
+}
+
 static Bool
 SyncCheckWarnIsCounter(const SyncObject * pSync, const char *warning)
 {
@@ -875,7 +887,7 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
 
         case XSyncCAValue:
             mask &= ~XSyncCAValue;
-            trigger.wait_value = ((int64_t)values[0] << 32) | values[1];
+            trigger.wait_value = SyncValueFromWords(values[0], values[1]);
             values += 2;
             break;
 
@@ -887,7 +899,7 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
 
         case XSyncCADelta:
             mask &= ~XSyncCADelta;
-            delta = ((int64_t)values[0] << 32) | values[1];
+            delta = SyncValueFromWords(values[0], values[1]);
             values += 2;
             break;
 
@@ -1487,7 +1499,7 @@ ProcSyncCreateCounter(ClientPtr client)
 
     LEGAL_NEW_RESOURCE(stuff->cid, client);
 
-    initial = ((int64_t)stuff->initial_value_hi << 32) | stuff->initial_value_lo;
+    initial = SyncValueFromWords(stuff->initial_value_hi, stuff->initial_value_lo);
 
     if (!SyncCreateCounter(client, stuff->cid, initial))
         return BadAlloc;
@@ -1518,7 +1530,7 @@ ProcSyncSetCounter(ClientPtr client)
         return BadAccess;
     }
 
-    newvalue = ((int64_t)stuff->value_hi << 32) | stuff->value_lo;
+    newvalue = SyncValueFromWords(stuff->value_hi, stuff->value_lo);
     SyncChangeCounter(pCounter, newvalue);
     return Success;
 }
@@ -1547,7 +1559,7 @@ ProcSyncChangeCounter(ClientPtr client)
         return BadAccess;
     }
 
-    newvalue = (int64_t)stuff->value_hi << 32 | stuff->value_lo;
+    newvalue = SyncValueFromWords(stuff->value_hi, stuff->value_lo);
     overflow = checked_int64_add(&newvalue, newvalue, pCounter->value);
 
     if (overflow) {
@@ -1691,8 +1703,8 @@ ProcSyncAwait(ClientPtr client)
         pAwait->trigger.pSync = NULL;
         pAwait->trigger.value_type = pProtocolWaitConds->value_type;
         pAwait->trigger.wait_value =
-            ((int64_t)pProtocolWaitConds->wait_value_hi << 32) |
-            pProtocolWaitConds->wait_value_lo;
+            SyncValueFromWords(pProtocolWaitConds->wait_value_hi,
+                               pProtocolWaitConds->wait_value_lo);
         pAwait->trigger.test_type = pProtocolWaitConds->test_type;
 
         status = SyncInitTrigger(client, &pAwait->trigger,
@@ -1709,8 +1721,8 @@ ProcSyncAwait(ClientPtr client)
         pAwait->trigger.TriggerFired = SyncAwaitTriggerFired;
         pAwait->trigger.CounterDestroyed = SyncAwaitTriggerFired;
         pAwait->event_threshold =
-            ((int64_t) pProtocolWaitConds->event_threshold_hi << 32) |
-            pProtocolWaitConds->event_threshold_lo;
+            SyncValueFromWords(pProtocolWaitConds->event_threshold_hi,
+                               pProtocolWaitConds->event_threshold_lo);
 
         pAwait->pHeader = &pAwaitUnion->header;
         pAwaitUnion->header.num_waitconditions++;
@@ -2596,12 +2608,12 @@ static int64_t *pnext_time;
 static void GetTime(void)
 {
     CARD32 millis = GetTimeInMillis();
-    CARD32 maxis  = (CARD32)(Now >> 32);
+    CARD32 maxis = (uint64_t) Now >> 32;
 
-    if (millis < (CARD32)(Now & 0xffffffff))
+    if (millis < (CARD32) Now)
         maxis++;
 
-    Now = ((int64_t)maxis << 32) | (int64_t)millis;
+    Now = SyncValueFromWords(maxis, millis);
 }
 
 /*
