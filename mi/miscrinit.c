@@ -46,21 +46,12 @@ from The Open Group.
 #include "shmint.h"
 #endif
 
-/* We use this structure to propagate some information from miScreenInit to
- * miCreateScreenResources.  miScreenInit allocates the structure, fills it
- * in, and puts it into pScreen->devPrivate.  miCreateScreenResources
- * extracts the info and frees the structure.  We could've accomplished the
- * same thing by adding fields to the screen structure, but they would have
- * ended up being redundant, and would have exposed this mi implementation
- * detail to the whole server.
+/* miScreenInit stashes the framebuffer parameters in the screen private
+ * below for miCreateScreenResources to consume.  Keeping them out of
+ * pScreen->devPrivate means that field only ever holds the screen pixmap
+ * (or the raw bits in the width == 0 case), never a parameter block, so
+ * miCloseScreen can destroy it safely at any stage of screen init.
  */
-
-typedef struct {
-    void *pbits;                /* pointer to framebuffer */
-    int width;                  /* delta to add to a framebuffer addr to move one row down */
-    int xsize;
-    int ysize;
-} miScreenInitParmsRec, *miScreenInitParmsPtr;
 
 /* per-screen private data */
 static DevPrivateKeyRec miScreenPrivKeyRec;
@@ -69,6 +60,10 @@ static DevPrivateKeyRec miScreenPrivKeyRec;
 
 typedef struct {
     CloseScreenProcPtr CloseScreen;
+    void *pbits;                /* pointer to framebuffer */
+    int width;                  /* delta to add to a framebuffer addr to move one row down */
+    int xsize;
+    int ysize;
 } miScreenRec, *miScreenPtr;
 
 #define miGetScreenPriv(s) ((miScreenPtr)(dixLookupPrivate(&(s)->devPrivates, miScreenPrivKey)))
@@ -141,11 +136,16 @@ miCloseScreen(ScreenPtr pScreen)
 {
     miScreenPtr pScreenPriv = miGetScreenPriv(pScreen);
 
-    ((*pScreen->DestroyPixmap) ((PixmapPtr) pScreen->devPrivate));
+    /* miCloseScreen is only installed for width != 0 screens, where
+     * miCreateScreenResources puts the screen pixmap in devPrivate.
+     * Before that runs devPrivate is still NULL, so there is no pixmap
+     * to destroy yet. */
+    if (pScreen->devPrivate) {
+        (*pScreen->DestroyPixmap) (pScreen->devPrivate);
+        pScreen->devPrivate = NULL;
+    }
 
     pScreen->CloseScreen = pScreenPriv->CloseScreen;
-
-    free(pScreenPriv);
 
     if (pScreen->CloseScreen)
         return (*pScreen->CloseScreen) (pScreen);
@@ -170,18 +170,18 @@ miSourceValidate(DrawablePtr pDrawable, int x, int y, int w, int h,
 Bool
 miCreateScreenResources(ScreenPtr pScreen)
 {
-    miScreenInitParmsPtr pScrInitParms;
+    miScreenPtr pScreenPriv;
     void *value;
 
-    pScrInitParms = (miScreenInitParmsPtr) pScreen->devPrivate;
-    
-    /* we need our miScreenInitParmsPtr at this point */
-    BUG_RETURN_VAL(!pScrInitParms, FALSE);
+    pScreenPriv = miGetScreenPriv(pScreen);
+
+    /* we need our screen private at this point */
+    BUG_RETURN_VAL(!pScreenPriv, FALSE);
 
     /* if width is non-zero, pScreen->devPrivate will be a pixmap
      * else it will just take the value pbits
      */
-    if (pScrInitParms->width) {
+    if (pScreenPriv->width) {
         PixmapPtr pPixmap;
 
         /* create a pixmap with no data, then redirect it to point to
@@ -192,20 +192,19 @@ miCreateScreenResources(ScreenPtr pScreen)
         if (!pPixmap)
             return FALSE;
 
-        if (!(*pScreen->ModifyPixmapHeader) (pPixmap, pScrInitParms->xsize,
-                                             pScrInitParms->ysize,
-                                             pScreen->rootDepth,
-                                             BitsPerPixel(pScreen->rootDepth),
-                                             PixmapBytePad(pScrInitParms->width,
-                                                           pScreen->rootDepth),
-                                             pScrInitParms->pbits))
+        if (!(*pScreen->ModifyPixmapHeader) (pPixmap, pScreenPriv->xsize,
+                                              pScreenPriv->ysize,
+                                              pScreen->rootDepth,
+                                              BitsPerPixel(pScreen->rootDepth),
+                                              PixmapBytePad(pScreenPriv->width,
+                                                            pScreen->rootDepth),
+                                              pScreenPriv->pbits))
             return FALSE;
         value = (void *) pPixmap;
     }
     else {
-        value = pScrInitParms->pbits;
+        value = pScreenPriv->pbits;
     }
-    free(pScreen->devPrivate);  /* freeing miScreenInitParmsRec */
     pScreen->devPrivate = value;        /* pPixmap or pbits */
     return TRUE;
 }
@@ -213,20 +212,20 @@ miCreateScreenResources(ScreenPtr pScreen)
 static Bool
 miScreenDevPrivateInit(ScreenPtr pScreen, int width, void *pbits, int xsize, int ysize)
 {
-    miScreenInitParmsPtr pScrInitParms;
+    miScreenPtr pScreenPriv;
 
-    /* Stash pbits and width in a short-lived miScreenInitParmsRec attached
-     * to the screen, until CreateScreenResources can put them in the
-     * screen pixmap.
+    /* Stash the framebuffer parameters in the screen private, until
+     * CreateScreenResources can put them in the screen pixmap.  The
+     * private key is registered with its size by miScreenInit before
+     * this runs, so the storage already exists.
      */
-    pScrInitParms = malloc(sizeof(miScreenInitParmsRec));
-    if (!pScrInitParms)
+    pScreenPriv = miGetScreenPriv(pScreen);
+    if (!pScreenPriv)
         return FALSE;
-    pScrInitParms->pbits = pbits;
-    pScrInitParms->width = width;
-    pScrInitParms->xsize = xsize;
-    pScrInitParms->ysize = ysize;
-    pScreen->devPrivate = (void *) pScrInitParms;
+    pScreenPriv->pbits = pbits;
+    pScreenPriv->width = width;
+    pScreenPriv->xsize = xsize;
+    pScreenPriv->ysize = ysize;
     return TRUE;
 }
 
@@ -256,16 +255,9 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
              VisualRec * visuals        /* supported visuals */
     )
 {
-   miScreenPtr pScreenPriv;
-
-    if (!dixRegisterPrivateKey(&miScreenPrivKeyRec, PRIVATE_SCREEN, 0))
+    if (!dixRegisterPrivateKey(&miScreenPrivKeyRec, PRIVATE_SCREEN,
+                               sizeof(miScreenRec)))
         return FALSE;
-
-    pScreenPriv = calloc(1, sizeof(miScreenRec));
-    if (!pScreenPriv)
-        return FALSE;
-
-    dixSetPrivate(&pScreen->devPrivates, miScreenPrivKey, pScreenPriv);
 
     pScreen->width = xsize;
     pScreen->height = ysize;
@@ -291,6 +283,8 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
 #ifdef MITSHM
         ShmRegisterFbFuncs(pScreen);
 #endif
+        miScreenPtr pScreenPriv = miGetScreenPriv(pScreen);
+
         pScreenPriv->CloseScreen = pScreen->CloseScreen;
         pScreen->CloseScreen = miCloseScreen;
     }

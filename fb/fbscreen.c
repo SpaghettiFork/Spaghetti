@@ -179,13 +179,11 @@ fbFinishScreenInit(ScreenPtr pScreen, void *pbits, int xsize, int ysize,
                        &defaultVisual, ((unsigned long) 1 << (bpp - 1)),
                        8))
         return FALSE;
-    if (!miScreenInit(pScreen, pbits, xsize, ysize, dpix, dpiy, width,
-                      rootdepth, ndepths, depths,
-                      defaultVisual, nvisuals, visuals))
-        return FALSE;
-    /* overwrite miCloseScreen with our own */
+    /* MI and MIT-SHM wrap this hook to free their screen state. */
     pScreen->CloseScreen = fbCloseScreen;
-    return TRUE;
+    return miScreenInit(pScreen, pbits, xsize, ysize, dpix, dpiy, width,
+                        rootdepth, ndepths, depths,
+                        defaultVisual, nvisuals, visuals);
 }
 
 /* dts * (inch/dot) * (25.4 mm / inch) = mm */
