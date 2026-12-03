@@ -668,14 +668,20 @@ SetCriticalOutputPending(void)
     CriticalOutputPending = TRUE;
 }
 
+static inline size_t
+OutputBufferEnd(ConnectionOutputPtr oco)
+{
+    return ((size_t) oco->start + oco->count) % oco->size;
+}
+
 static void
 AppendToOutputBuffer(ConnectionOutputPtr oco, const char *buf, int count)
 {
     int start, todo;
 
-    start = (oco->start + oco->count) % oco->size;
+    start = OutputBufferEnd(oco);
     todo = count;
-    if (start + todo > oco->size) {
+    if (todo > oco->size - start) {
         memcpy((char *) oco->buf + start, buf, oco->size - start);
         todo -= (oco->size - start);
         buf += (oco->size - start);
@@ -703,6 +709,16 @@ AbortClient(ClientPtr client)
         CloseDownFileDescriptor(oc);
         mark_client_ready(client);
     }
+}
+
+static int
+AbortClientOutput(ClientPtr client, ConnectionOutputPtr output)
+{
+    AbortClient(client);
+    MarkClientException(client);
+    output->start = 0;
+    output->count = 0;
+    return -1;
 }
 
 static void
@@ -762,6 +778,8 @@ WriteToClient(ClientPtr who, int count, const void *__buf)
 #endif
     if (!count || !who || who == serverClient || who->clientGone)
         return 0;
+    if (count < 0 || count > INT_MAX - 3)
+        return -1;
     if (who->external)
         return dixWriteExternalClient(who, count, __buf);
     oc = who->osPrivate;
@@ -837,7 +855,8 @@ WriteToClient(ClientPtr who, int count, const void *__buf)
         }
     }
 #endif
-    if ((oco->count == 0 && who->local) || oco->count + count + padBytes > oco->size) {
+    if ((oco->count == 0 && who->local) ||
+        count + padBytes > oco->size - oco->count) {
         output_pending_clear(who);
         return FlushClient(who, oc, buf, count);
     }
@@ -881,12 +900,7 @@ ResizeOutputBuffer(ClientPtr who, OsCommPtr oc, int size)
 
     return TRUE;
 bail:
-    _XSERVTransDisconnect(oc->trans_conn);
-    _XSERVTransClose(oc->trans_conn);
-    oc->trans_conn = NULL;
-    MarkClientException(who);
-    oco->start = 0;
-    oco->count = 0;
+    AbortClientOutput(who, oco);
     return FALSE;
 }
 
@@ -934,7 +948,7 @@ ReserveClientOutputSpace(ClientPtr who, int count)
         return NULL;
 
     needed = oco->count + count;
-    end = ((size_t) oco->start + oco->count) % oco->size;
+    end = OutputBufferEnd(oco);
     if (needed > oco->size || count > oco->size - end) {
         int size = max(needed, oco->size);
 
@@ -960,8 +974,11 @@ CommitClientOutputSpace(ClientPtr who, int count)
     OsCommPtr oc;
     ConnectionOutputPtr oco;
 
-    if (!count || !who || who == serverClient || who->clientGone || who->external)
+    if (count <= 0 || count > INT_MAX - 3)
         return -1;
+    if (!who || who == serverClient || who->clientGone || who->external)
+        return -1;
+
     oc = who->osPrivate;
     oco = oc->output;
 
@@ -969,8 +986,12 @@ CommitClientOutputSpace(ClientPtr who, int count)
         return -1;
 
     int pad = padding_for_int32(count);
-    size_t end = ((size_t) oco->start + oco->count) % oco->size;
+    size_t end = OutputBufferEnd(oco);
     char *buf = (char *) oco->buf + end;
+
+    if (count + pad > oco->size - oco->count ||
+        count + pad > oco->size - end)
+        return -1;
 
     if (pad)
         memset(buf + count, 0, pad);
@@ -1012,7 +1033,13 @@ FlushClient(ClientPtr who, OsCommPtr oc, const void *__extraBuf, int extraCount)
         return 0;
 
     written = 0;
+    if (extraCount < 0 || extraCount > INT_MAX - 3)
+        return AbortClientOutput(who, oco);
+
     padsize = padding_for_int32(extraCount);
+    if (extraCount + padsize > INT_MAX - oco->count)
+        return AbortClientOutput(who, oco);
+
     notWritten = oco->count + extraCount + padsize;
     if (!notWritten)
         return 0;
@@ -1054,7 +1081,7 @@ FlushClient(ClientPtr who, OsCommPtr oc, const void *__extraBuf, int extraCount)
 	    before = 0; \
 	}
 
-        if (oco->start + oco->count > oco->size) {
+        if (oco->count > oco->size - oco->start) {
             InsertIOV((char *) oco->buf + oco->start, oco->size - oco->start)
             InsertIOV((char *) oco->buf, oco->count - (oco->size - oco->start))
         } else {
@@ -1081,8 +1108,7 @@ FlushClient(ClientPtr who, OsCommPtr oc, const void *__extraBuf, int extraCount)
 
             if (written < oco->count) {
                 if (written > 0) {
-                    oco->start += written;
-                    oco->start %= oco->size;
+                    oco->start = ((size_t) oco->start + written) % oco->size;
                     oco->count -= written;
                     written = 0;
                 }
@@ -1093,19 +1119,20 @@ FlushClient(ClientPtr who, OsCommPtr oc, const void *__extraBuf, int extraCount)
             }
 
             if (notWritten > oco->size) {
-                if (!ResizeOutputBuffer(who, oc, notWritten + BUFSIZE))
+                int size = notWritten;
+
+                if (size <= INT_MAX - BUFSIZE)
+                    size += BUFSIZE;
+                if (!ResizeOutputBuffer(who, oc, size))
                     return -1;
             }
 
-            /* If the amount written extended into the padBuffer, then the
-               difference "extraCount - written" may be less than 0 */
-            if ((len = extraCount - written) > 0) {
+            if ((len = extraCount - written) > 0)
                 AppendToOutputBuffer(oco, extraBuf + written, len);
-                if (padsize)
-                    AppendToOutputBuffer(oco, padBuffer, padsize);
-            }
+            /* A partial write can leave just the zero padding pending. */
+            if (notWritten > oco->count)
+                AppendToOutputBuffer(oco, padBuffer, notWritten - oco->count);
 
-            oco->count = notWritten;    /* this will include the pad */
             ospoll_listen(server_poll, oc->fd, X_NOTIFY_WRITE);
 
             /* return only the amount explicitly requested */
@@ -1117,11 +1144,7 @@ FlushClient(ClientPtr who, OsCommPtr oc, const void *__extraBuf, int extraCount)
         }
 #endif
         else {
-            AbortClient(who);
-            MarkClientException(who);
-            oco->start = 0;
-            oco->count = 0;
-            return -1;
+            return AbortClientOutput(who, oco);
         }
     }
 
