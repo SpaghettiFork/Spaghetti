@@ -742,7 +742,8 @@ ms_dri2_schedule_wait_msc(ClientPtr client, DrawablePtr draw, CARD64 target_msc,
                            strerror(errno));
                 limit--;
             }
-            goto out_free;
+            /* The queue abort callback freed wait_info. */
+            goto out_complete;
         }
 
         wait_info->frame = queued_msc;
@@ -780,7 +781,8 @@ ms_dri2_schedule_wait_msc(ClientPtr client, DrawablePtr draw, CARD64 target_msc,
                        strerror(errno));
             limit--;
         }
-        goto out_free;
+        /* The queue abort callback freed wait_info. */
+        goto out_complete;
     }
 
     wait_info->frame = queued_msc;
@@ -896,6 +898,8 @@ ms_dri2_schedule_swap(ClientPtr client, DrawablePtr draw,
             xf86DrvMsg(scrn->scrnIndex, X_WARNING,
                        "divisor 0 get vblank counter failed: %s\n",
                        strerror(errno));
+            /* The queue abort callback freed frame_info. */
+            frame_info = NULL;
             goto blit_fallback;
         }
 
@@ -937,6 +941,8 @@ ms_dri2_schedule_swap(ClientPtr client, DrawablePtr draw,
         xf86DrvMsg(scrn->scrnIndex, X_WARNING,
                    "final get vblank counter failed: %s\n",
                    strerror(errno));
+        /* The queue abort callback freed frame_info. */
+        frame_info = NULL;
         goto blit_fallback;
     }
 
