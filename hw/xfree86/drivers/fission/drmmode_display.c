@@ -1107,8 +1107,9 @@ drmmode_crtc_set_mode(xf86CrtcPtr crtc, Bool test_only)
     if (!req)
         return 1;
 
-    ret |= crtc_add_dpms_props(req, crtc, DPMSModeOn, &active);
-    ret |= plane_add_props(req, crtc, active ? fb_id : 0, x, y);
+    ret = crtc_add_dpms_props(req, crtc, DPMSModeOn, &active);
+    if (ret == 0)
+        ret = plane_add_props(req, crtc, active ? fb_id : 0, x, y);
 
     /* Orphaned CRTCs need to be disabled right now in atomic mode */
     for (i = 0; i < xf86_config->num_crtc; i++) {
