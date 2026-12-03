@@ -1324,20 +1324,14 @@ ProcTranslateCoords(ClientPtr client)
 int
 ProcOpenFont(ClientPtr client)
 {
-    int err;
-
     REQUEST(xOpenFontReq);
 
     REQUEST_FIXED_SIZE(xOpenFontReq, stuff->nbytes);
     client->errorValue = stuff->fid;
     LEGAL_NEW_RESOURCE(stuff->fid, client);
-    err = OpenFont(client, stuff->fid, (Mask) 0,
-                   stuff->nbytes, (char *) &stuff[1]);
-    if (err == Success) {
-        return Success;
-    }
-    else
-        return err;
+
+    return OpenFont(client, stuff->fid, 0,
+                    stuff->nbytes, (char *) &stuff[1]);
 }
 
 int
@@ -1692,9 +1686,9 @@ ProcSetClipRectangles(ClientPtr client)
         return result;
 
     nr = (client->req_len << 2) - sizeof(xSetClipRectanglesReq);
-    if (nr & 4)
+    if (nr % sizeof(xRectangle))
         return BadLength;
-    nr >>= 3;
+    nr /= sizeof(xRectangle);
     return SetClipRects(pGC, stuff->xOrigin, stuff->yOrigin,
                         nr, (xRectangle *) &stuff[1], (int) stuff->ordering);
 }
