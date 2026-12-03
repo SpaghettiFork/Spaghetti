@@ -357,14 +357,12 @@ test_change_alarm_rejected(xcb_connection_t *c)
     xcb_sync_destroy_alarm(c, alarm);
 }
 
-static void
-test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
+static xcb_sync_counter_t
+find_system_counter(xcb_connection_t *c, const char *counter_name)
 {
-    static const char counter_name[] = "SERVERTIME";
-    const uint32_t period_ms = 50;
+    const size_t name_length = strlen(counter_name);
     const size_t wire_alignment = 4;
     xcb_sync_counter_t counter = XCB_NONE;
-    xcb_sync_alarm_t alarm = xcb_generate_id(c);
     xcb_sync_list_system_counters_reply_t *reply =
         xcb_sync_list_system_counters_reply(c, xcb_sync_list_system_counters(c),
                                             NULL);
@@ -382,8 +380,8 @@ test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
         const char *name = (const char *) (&entry->name_len + 1);
         size_t length = name - (const char *) entry + entry->name_len;
 
-        if (entry->name_len == sizeof(counter_name) - 1 &&
-            memcmp(name, counter_name, sizeof(counter_name) - 1) == 0) {
+        if (entry->name_len == name_length &&
+            memcmp(name, counter_name, name_length) == 0) {
             counter = entry->counter;
             break;
         }
@@ -395,6 +393,17 @@ test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
         fprintf(stderr, "Could not find %s\n", counter_name);
         exit(1);
     }
+
+    return counter;
+}
+
+static void
+test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
+{
+    static const char counter_name[] = "SERVERTIME";
+    const uint32_t period_ms = 50;
+    xcb_sync_counter_t counter = find_system_counter(c, counter_name);
+    xcb_sync_alarm_t alarm = xcb_generate_id(c);
 
     uint32_t mask = XCB_SYNC_CA_COUNTER | XCB_SYNC_CA_VALUE_TYPE |
                     XCB_SYNC_CA_DELTA;
@@ -440,6 +449,51 @@ test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
     xcb_sync_destroy_alarm(c, alarm);
 }
 
+static void
+test_servertime_await(xcb_connection_t *c)
+{
+    const int64_t sooner_ms = 25;
+    const int64_t later_ms = 50;
+    xcb_sync_counter_t counter = find_system_counter(c, "SERVERTIME");
+    xcb_sync_waitcondition_t conditions[] = {
+        {
+            .trigger = {
+                .counter = counter,
+                .wait_type = XCB_SYNC_VALUETYPE_RELATIVE,
+                .wait_value = sync_value(later_ms),
+                .test_type = XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON,
+            },
+            .event_threshold = sync_value(INT64_MAX),
+        },
+        {
+            .trigger = {
+                .counter = counter,
+                .wait_type = UINT32_MAX,
+                .wait_value = sync_value(sooner_ms),
+                .test_type = XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON,
+            },
+            .event_threshold = sync_value(INT64_MAX),
+        },
+    };
+
+    xcb_generic_error_t *error = xcb_request_check(c,
+        xcb_sync_await_checked(c, ARRAY_SIZE(conditions), conditions));
+    if (!error || error->error_code != XCB_VALUE) {
+        fprintf(stderr, "Invalid system counter Await did not return BadValue\n");
+        exit(1);
+    }
+    free(error);
+
+    /* A fresh Await must wake up after the partial registration is undone. */
+    conditions[1].trigger.wait_type = XCB_SYNC_VALUETYPE_RELATIVE;
+    error = xcb_request_check(c,
+        xcb_sync_await_checked(c, ARRAY_SIZE(conditions), conditions));
+    if (error || xcb_connection_has_error(c)) {
+        fprintf(stderr, "Await on repeated SERVERTIME conditions failed\n");
+        exit(1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     int screen;
@@ -460,6 +514,7 @@ int main(int argc, char **argv)
     test_comparison_alarm_rearm(c);
     test_change_alarm_rejected(c);
     test_servertime_alarm_rearm(c, ext->first_event);
+    test_servertime_await(c);
 
     xcb_disconnect(c);
     exit(0);
