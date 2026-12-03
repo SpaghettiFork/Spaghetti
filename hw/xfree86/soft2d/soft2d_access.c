@@ -57,11 +57,22 @@ soft2d_add_access(struct soft2d_access *access, DrawablePtr drawable,
     if (!priv || !priv->bo_map_size)
         return;
 
+    /* The mapping must permit writes even if a different alias would. */
+    if (priv->read_only && (mode & SOFT2D_WRITE)) {
+        access->write_denied = TRUE;
+        return;
+    }
+
     for (unsigned i = 0; i < access->count; i++) {
-        if (soft2d_same_buffer(access->buffers[i].priv, priv)) {
-            access->buffers[i].mode |= mode;
-            return;
-        }
+        struct soft2d_access_buffer *buffer = &access->buffers[i];
+
+        if (!soft2d_same_buffer(buffer->priv, priv))
+            continue;
+
+        if (buffer->priv->read_only && (mode & SOFT2D_WRITE))
+            buffer->priv = priv;
+        buffer->mode |= mode;
+        return;
     }
 
     assert(access->count < ARRAY_SIZE(access->buffers));
@@ -153,6 +164,9 @@ soft2d_active_mode(const struct soft2d_access_buffer *buffer)
 Bool
 soft2d_begin_access(struct soft2d_access *access)
 {
+    if (access->write_denied)
+        return FALSE;
+
     if (access->count)
     {
         struct pollfd fds[SOFT2D_MAX_ACCESS_BUFFERS];
