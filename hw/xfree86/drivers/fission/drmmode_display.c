@@ -3456,7 +3456,7 @@ drmmode_output_create_resources(xf86OutputPtr output)
     }
 }
 
-static inline void
+static inline Bool
 drmmode_output_commit(drmmode_ptr drmmode, uint32_t object_id,
                       uint32_t property_id, uint64_t value)
 {
@@ -3464,15 +3464,16 @@ drmmode_output_commit(drmmode_ptr drmmode, uint32_t object_id,
     int r;
 
     if (!req)
-        return;
+        return FALSE;
 
     r = drmModeAtomicAddProperty(req, object_id, property_id, value);
 
     if (r >= 0)
-        drmModeAtomicCommit(drmmode->fd, req,
+        r = drmModeAtomicCommit(drmmode->fd, req,
                             DRM_MODE_ATOMIC_ALLOW_MODESET, NULL);
-    
+
     drmModeAtomicFree(req);
+    return r == 0;
 }
 
 static Bool
@@ -3499,9 +3500,8 @@ drmmode_output_set_property(xf86OutputPtr output, Atom property,
                 return FALSE;
             val = *(uint32_t *) value->data;
 
-            drmmode_output_commit(drmmode, drmmode_output->output_id,
-                                  p->mode_prop->prop_id, (uint64_t) val);
-            return TRUE;
+            return drmmode_output_commit(drmmode, drmmode_output->output_id,
+                                         p->mode_prop->prop_id, (uint64_t) val);
         }
         else if (p->mode_prop->flags & DRM_MODE_PROP_ENUM) {
             Atom atom;
@@ -3517,11 +3517,11 @@ drmmode_output_set_property(xf86OutputPtr output, Atom property,
             /* search for matching name string, then set its value down */
             for (int j = 0; j < p->mode_prop->count_enums; j++) {
                 if (!strcmp(p->mode_prop->enums[j].name, name)) {
-                    drmmode_output_commit(drmmode, drmmode_output->output_id,
-                                          p->mode_prop->prop_id, p->mode_prop->enums[j].value);
-                    return TRUE;
+                    return drmmode_output_commit(drmmode, drmmode_output->output_id,
+                                                 p->mode_prop->prop_id, p->mode_prop->enums[j].value);
                 }
             }
+            return FALSE;
         }
     }
 
