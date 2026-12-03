@@ -1378,7 +1378,7 @@ ProcQueryFont(ClientPtr client)
             FONTINFONPROPS(FONTCHARSET(pFont)) * sizeof(xFontProp) +
             nprotoxcistructs * sizeof(xCharInfo);
 
-        reply = ReserveClientOutputSpace(client, rlength);
+        reply = malloc(rlength);
         if (!reply) {
             return BadAlloc;
         }
@@ -1389,7 +1389,8 @@ ProcQueryFont(ClientPtr client)
         reply->sequenceNumber = client->sequence;
 
         QueryFont(pFont, reply, nprotoxcistructs);
-        CommitClientOutputSpace(client, rlength);
+        WriteReplyToClient(client, rlength, reply);
+        free(reply);
         return Success;
     }
 }
