@@ -622,8 +622,10 @@ CreateConnectionBlock(void)
     xVisualType visual;
     xPixmapFormat format;
     unsigned long vid;
-    int i, j, k, lenofblock, sizesofar = 0;
-    char *pBuf;
+    int i, j, k;
+    const size_t max_setup_bytes = UINT16_MAX * 4U;
+    size_t lenofblock;
+    char *block, *pBuf;
     const char VendorString[] = VENDOR_NAME;
 
     memset(&setup, 0, sizeof(xConnSetup));
@@ -641,6 +643,8 @@ CreateConnectionBlock(void)
 
     setup.bitmapBitOrder = screenInfo.bitmapBitOrder;
     setup.motionBufferSize = NumMotionEvents();
+    if (screenInfo.numScreens > UINT8_MAX)
+        return FALSE;
     setup.numRoots = screenInfo.numScreens;
     setup.nbytesVendor = strlen(VendorString);
     setup.numFormats = screenInfo.numPixmapFormats;
@@ -651,19 +655,37 @@ CreateConnectionBlock(void)
         pad_to_int32(setup.nbytesVendor) +
         (setup.numFormats * sizeof(xPixmapFormat)) +
         (setup.numRoots * sizeof(xWindowRoot));
-    ConnectionInfo = malloc(lenofblock);
-    if (!ConnectionInfo)
+    if (lenofblock > max_setup_bytes)
         return FALSE;
 
-    memcpy(ConnectionInfo, &setup, sizeof(xConnSetup));
-    sizesofar = sizeof(xConnSetup);
-    pBuf = ConnectionInfo + sizeof(xConnSetup);
+    for (i = 0; i < screenInfo.numScreens; i++) {
+        ScreenPtr pScreen = screenInfo.screens[i];
+
+        if (pScreen->numDepths > UINT8_MAX)
+            return FALSE;
+        for (j = 0; j < pScreen->numDepths; j++) {
+            DepthPtr pDepth = &pScreen->allowedDepths[j];
+            size_t depth_size;
+
+            if (pDepth->numVids > UINT16_MAX)
+                return FALSE;
+            depth_size = sizeof(xDepth) + pDepth->numVids * sizeof(xVisualType);
+            if (depth_size > max_setup_bytes - lenofblock)
+                return FALSE;
+            lenofblock += depth_size;
+        }
+    }
+
+    block = malloc(lenofblock);
+    if (!block)
+        return FALSE;
+
+    memcpy(block, &setup, sizeof(xConnSetup));
+    pBuf = block + sizeof(xConnSetup);
 
     memcpy(pBuf, VendorString, (size_t) setup.nbytesVendor);
-    sizesofar += setup.nbytesVendor;
     pBuf += setup.nbytesVendor;
     i = padding_for_int32(setup.nbytesVendor);
-    sizesofar += i;
     while (--i >= 0)
         *pBuf++ = 0;
 
@@ -674,10 +696,9 @@ CreateConnectionBlock(void)
         format.scanLinePad = screenInfo.formats[i].scanlinePad;
         memcpy(pBuf, &format, sizeof(xPixmapFormat));
         pBuf += sizeof(xPixmapFormat);
-        sizesofar += sizeof(xPixmapFormat);
     }
 
-    connBlockScreenStart = sizesofar;
+    connBlockScreenStart = pBuf - block;
     memset(&depth, 0, sizeof(xDepth));
     memset(&visual, 0, sizeof(xVisualType));
     for (i = 0; i < screenInfo.numScreens; i++) {
@@ -703,25 +724,14 @@ CreateConnectionBlock(void)
         root.rootDepth = pScreen->rootDepth;
         root.nDepths = pScreen->numDepths;
         memcpy(pBuf, &root, sizeof(xWindowRoot));
-        sizesofar += sizeof(xWindowRoot);
         pBuf += sizeof(xWindowRoot);
 
         pDepth = pScreen->allowedDepths;
         for (j = 0; j < pScreen->numDepths; j++, pDepth++) {
-            lenofblock += sizeof(xDepth) +
-                (pDepth->numVids * sizeof(xVisualType));
-            pBuf = (char *) realloc(ConnectionInfo, lenofblock);
-            if (!pBuf) {
-                free(ConnectionInfo);
-                return FALSE;
-            }
-            ConnectionInfo = pBuf;
-            pBuf += sizesofar;
             depth.depth = pDepth->depth;
             depth.nVisuals = pDepth->numVids;
             memcpy(pBuf, &depth, sizeof(xDepth));
             pBuf += sizeof(xDepth);
-            sizesofar += sizeof(xDepth);
             for (k = 0; k < pDepth->numVids; k++) {
                 vid = pDepth->vids[k];
                 for (pVisual = pScreen->visuals;
@@ -735,10 +745,10 @@ CreateConnectionBlock(void)
                 visual.blueMask = pVisual->blueMask;
                 memcpy(pBuf, &visual, sizeof(xVisualType));
                 pBuf += sizeof(xVisualType);
-                sizesofar += sizeof(xVisualType);
             }
         }
     }
+    ConnectionInfo = block;
     connSetupPrefix.success = xTrue;
     connSetupPrefix.length = lenofblock / 4;
     connSetupPrefix.majorVersion = X_PROTOCOL;
