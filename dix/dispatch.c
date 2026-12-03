@@ -1090,6 +1090,9 @@ ProcQueryTree(ClientPtr client)
     pHead = RealChildHead(pWin);
     for (pChild = pWin->lastChild; pChild != pHead; pChild = pChild->prevSib)
         numChildren++;
+    if (numChildren > UINT16_MAX)
+        return BadAlloc;
+
     if (numChildren) {
         int curChild = 0;
 
@@ -2545,7 +2548,7 @@ ProcListInstalledColormaps(ClientPtr client)
     if (rc != Success)
         return rc;
 
-    preply = malloc(sizeof(xListInstalledColormapsReply) +
+    preply = calloc(1, sizeof(xListInstalledColormapsReply) +
                     pWin->drawable.pScreen->maxInstalledCmaps *
                     sizeof(Colormap));
     if (!preply)
@@ -2867,6 +2870,9 @@ ProcQueryColors(ClientPtr client)
 
         count =
             bytes_to_int32((client->req_len << 2) - sizeof(xQueryColorsReq));
+        if (count > UINT16_MAX)
+            return BadAlloc;
+
         prgbs = calloc(count, sizeof(xrgb));
         if (!prgbs && count)
             return BadAlloc;
