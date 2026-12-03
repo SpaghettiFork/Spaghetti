@@ -29,6 +29,23 @@ def sync_xclient(xclient):
     return xclient, ext.opcode
 
 
+def _find_system_counter(xclient, opcode, name):
+    """Return the SYNC counter id of the named system counter."""
+    req = sync.ListSystemCountersRequest(opcode)
+    xclient.send_request(req)
+    responses = xclient.flush_responses(timeout=1.0)
+    replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
+
+    assert len(replies) > 0, "No reply received for ListSystemCounters"
+    reply = sync.ListSystemCountersReply.from_bytes(replies[0].data)
+    matches = [c for c in reply.counters if c.name == name]
+    assert len(matches) == 1, (
+        f"Expected one {name} system counter, got "
+        f"{[c.name for c in reply.counters]}"
+    )
+    return matches[0].counter
+
+
 class TestSyncQueryAlarm:
     """Tests for SyncQueryAlarm byte-swap fixes.
 
@@ -979,20 +996,8 @@ class TestSyncAlarmValues:
         ext = xclient.query_extension(Extension.SYNC)
         alarm_notify_type = ext.first_event + sync.SyncAlarmNotify
 
-        req = sync.ListSystemCountersRequest(opcode)
-        xclient.send_request(req)
-        responses = xclient.flush_responses(timeout=1.0)
-        replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
-
+        counter_id = _find_system_counter(xclient, opcode, "SERVERTIME")
         assert xserver.is_alive, "Xserver crashed during test_servertime_alarm_rearm setup"
-        assert len(replies) > 0, "No reply received for ListSystemCounters"
-        reply = sync.ListSystemCountersReply.from_bytes(replies[0].data)
-        matches = [c for c in reply.counters if c.name == "SERVERTIME"]
-        assert len(matches) == 1, (
-            "Expected one SERVERTIME system counter, got "
-            f"{[c.name for c in reply.counters]}"
-        )
-        counter_id = matches[0].counter
 
         period_ms = 50
         alarm_id = xclient.alloc_id()
@@ -1034,3 +1039,80 @@ class TestSyncAlarmValues:
 
         req = sync.DestroyAlarmRequest(opcode, alarm_id)
         xclient.send_request(req)
+
+    def test_servertime_await(self, xserver, sync_xclient):
+        """A rejected Await rolls back its partial system-counter registration.
+
+        The first condition registers a valid relative +50 ms
+        threshold, then the second condition is rejected for its
+        invalid wait type. A fresh Await on the same counter with
+        the wait type fixed must still wake up: a QueryCounter sent
+        on the same connection behind it is only answered after
+        the Await fires.
+        """
+        xclient, opcode = sync_xclient
+        counter_id = _find_system_counter(xclient, opcode, "SERVERTIME")
+        assert xserver.is_alive, "Xserver crashed during test_servertime_await setup"
+
+        later_ms = 50
+        sooner_ms = 25
+        threshold_hi = INT64_MAX >> 32
+        threshold_lo = INT64_MAX & 0xFFFFFFFF
+        conditions = [
+            (
+                counter_id,
+                sync.SyncRelative,
+                0,
+                later_ms,
+                sync.SyncPositiveComparison,
+                threshold_hi,
+                threshold_lo,
+            ),
+            (
+                counter_id,
+                0xFFFFFFFF,
+                0,
+                sooner_ms,
+                sync.SyncPositiveComparison,
+                threshold_hi,
+                threshold_lo,
+            ),
+        ]
+        req = sync.AwaitRequest(opcode=opcode, conditions=conditions)
+        xclient.send_request(req.to_bytes())
+        errors = xclient.flush_responses(timeout=1.0)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+
+        assert xserver.is_alive, "Xserver crashed during test_servertime_await"
+        assert len(errors) == 1, f"Expected one BadValue error, got {errors}"
+        assert errors[0] == X11Errors.BadValue, (
+            f"Expected BadValue from invalid Await, got {errors[0]}"
+        )
+
+        conditions[1] = (
+            counter_id,
+            sync.SyncRelative,
+            0,
+            sooner_ms,
+            sync.SyncPositiveComparison,
+            threshold_hi,
+            threshold_lo,
+        )
+        req = sync.AwaitRequest(opcode=opcode, conditions=conditions)
+        xclient.send_request(req.to_bytes())
+
+        req = sync.QueryCounterRequest(opcode=opcode, counter_id=counter_id)
+        xclient.send_request(req)
+        response = xclient.recv_response(timeout=2.0)
+
+        assert xserver.is_alive, "Xserver crashed during test_servertime_await"
+        assert response is not None, (
+            "Await on repeated SERVERTIME conditions did not wake up within 2s"
+        )
+        assert not isinstance(response, X11Error), (
+            f"Error on repeated SERVERTIME conditions: {response}"
+        )
+        assert isinstance(response, X11Reply) and response.data[0] == 1, (
+            f"Expected a QueryCounter reply after Await, got {response}"
+        )
+        sync.QueryCounterReply.from_bytes(response.data)

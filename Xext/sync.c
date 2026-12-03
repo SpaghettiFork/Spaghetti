@@ -103,6 +103,13 @@ typedef struct _SyncCounterUpdate {
 
 static SyncCounterUpdate *syncCounterUpdate;
 
+typedef struct {
+    SysCounterInfo info;
+    struct xorg_list pendingBrackets;
+} SyncSystemCounter;
+
+static struct xorg_list *syncBracketBatch;
+
 #define MAX_INVALID_COUNTER_WARNINGS	   5
 
 static const char *WARN_INVALID_COUNTER_COMPARE =
@@ -216,11 +223,33 @@ SyncDeleteTriggerFromSyncObject(SyncTrigger * pTrigger)
     }
 }
 
+static void
+SyncLinkTriggerToSyncObject(SyncTrigger *pTrigger)
+{
+    /* Failure is not an option, it's succeed or burst! */
+    SyncTriggerList *pCur = XNFalloc(sizeof(*pCur));
+
+    pCur->pTrigger = pTrigger;
+    pCur->next = pTrigger->pSync->pTriglist;
+    pTrigger->pSync->pTriglist = pCur;
+
+    if (SYNC_COUNTER == pTrigger->pSync->type) {
+        SyncCounter *pCounter = (SyncCounter *) pTrigger->pSync;
+
+        if (IsSystemCounter(pCounter))
+            SyncComputeBracketValues(pCounter);
+    }
+    else if (SYNC_FENCE == pTrigger->pSync->type) {
+        SyncFence *pFence = (SyncFence *) pTrigger->pSync;
+
+        pFence->funcs.AddTrigger(pTrigger);
+    }
+}
+
 int
-SyncAddTriggerToSyncObject(SyncTrigger * pTrigger)
+SyncAddTriggerToSyncObject(SyncTrigger *pTrigger)
 {
     SyncTriggerList *pCur;
-    SyncCounter *pCounter;
 
     if (!pTrigger->pSync)
         return Success;
@@ -231,25 +260,7 @@ SyncAddTriggerToSyncObject(SyncTrigger * pTrigger)
             return Success;
     }
 
-    /* Failure is not an option, it's succeed or burst! */
-    pCur = XNFalloc(sizeof(SyncTriggerList));
-
-    pCur->pTrigger = pTrigger;
-    pCur->next = pTrigger->pSync->pTriglist;
-    pTrigger->pSync->pTriglist = pCur;
-
-    if (SYNC_COUNTER == pTrigger->pSync->type) {
-        pCounter = (SyncCounter *) pTrigger->pSync;
-
-        if (IsSystemCounter(pCounter))
-            SyncComputeBracketValues(pCounter);
-    }
-    else if (SYNC_FENCE == pTrigger->pSync->type) {
-        SyncFence *pFence = (SyncFence *) pTrigger->pSync;
-
-        pFence->funcs.AddTrigger(pTrigger);
-    }
-
+    SyncLinkTriggerToSyncObject(pTrigger);
     return Success;
 }
 
@@ -437,7 +448,8 @@ SyncApplyTriggerObject(SyncTrigger *pTrigger, SyncObject *pSync)
     if (pSync != pTrigger->pSync) {
         SyncDeleteTriggerFromSyncObject(pTrigger);
         pTrigger->pSync = pSync;
-        SyncAddTriggerToSyncObject(pTrigger);
+        if (pSync)
+            SyncLinkTriggerToSyncObject(pTrigger);
     }
     else if (pSync && pSync->type == SYNC_COUNTER) {
         SyncCounter *pCounter = (SyncCounter *) pSync;
@@ -1034,20 +1046,22 @@ SyncCreateSystemCounter(const char *name,
     SyncCounter *pCounter = SyncCreateCounter(NULL, FakeClientID(0), initial);
 
     if (pCounter) {
+        SyncSystemCounter *sys = malloc(sizeof(*sys));
         SysCounterInfo *psci;
 
-        psci = malloc(sizeof(SysCounterInfo));
-        if (!psci) {
+        if (!sys) {
             FreeResource(pCounter->sync.id, X11_RESTYPE_NONE);
             return NULL;
         }
+        xorg_list_init(&sys->pendingBrackets);
+        psci = &sys->info;
         pCounter->pSysCounterInfo = psci;
         psci->pCounter = pCounter;
         psci->name = strdup(name);
 
         if (!psci->name) {
             pCounter->pSysCounterInfo = NULL;
-            free(psci);
+            free(sys);
             FreeResource(pCounter->sync.id, X11_RESTYPE_NONE);
             return NULL;
         }
@@ -1093,9 +1107,17 @@ SyncComputeBracketValues(SyncCounter * pCounter)
     }
 
     psci = pCounter->pSysCounterInfo;
-    ct = pCounter->pSysCounterInfo->counterType;
+    ct = psci->counterType;
     if (ct == XSyncCounterNeverChanges)
         return;
+
+    if (syncBracketBatch) {
+        SyncSystemCounter *sys = container_of(psci, SyncSystemCounter, info);
+
+        if (xorg_list_is_empty(&sys->pendingBrackets))
+            xorg_list_append(&sys->pendingBrackets, syncBracketBatch);
+        return;
+    }
 
     psci->bracket_greater = LLONG_MAX;
     psci->bracket_less = LLONG_MIN;
@@ -1222,10 +1244,14 @@ FreeCounter(void *env, XID id)
         }
 
         if (IsSystemCounter(pCounter) && pCounter->pSysCounterInfo) {
-            xorg_list_del(&pCounter->pSysCounterInfo->entry);
-            free(pCounter->pSysCounterInfo->name);
-            free(pCounter->pSysCounterInfo->private);
-            free(pCounter->pSysCounterInfo);
+            SysCounterInfo *psci = pCounter->pSysCounterInfo;
+            SyncSystemCounter *sys = container_of(psci, SyncSystemCounter, info);
+
+            xorg_list_del(&sys->pendingBrackets);
+            xorg_list_del(&psci->entry);
+            free(psci->name);
+            free(psci->private);
+            free(sys);
         }
     }
 
@@ -1647,7 +1673,9 @@ ProcSyncAwait(ClientPtr client)
     xSyncWaitCondition *pProtocolWaitConds;
     SyncAwaitUnion *pAwaitUnion;
     SyncAwait *pAwait;
-    int status;
+    struct xorg_list bracketBatch;
+    struct xorg_list *previousBracketBatch = syncBracketBatch;
+    int status = Success;
 
     REQUEST_AT_LEAST_SIZE(xSyncAwaitReq);
 
@@ -1666,19 +1694,16 @@ ProcSyncAwait(ClientPtr client)
     if (!(pAwaitUnion = SyncAwaitPrologue(client, items)))
         return BadAlloc;
 
-    /* don't need to do any more memory allocation for this request! */
-
+    xorg_list_init(&bracketBatch);
+    syncBracketBatch = &bracketBatch;
     pProtocolWaitConds = (xSyncWaitCondition *) &stuff[1];
 
     pAwait = &(pAwaitUnion + 1)->await; /* skip over header */
     for (i = 0; i < items; i++, pProtocolWaitConds++, pAwait++) {
         if (pProtocolWaitConds->counter == None) {      /* XXX protocol change */
-            /*  this should take care of removing any triggers created by
-             *  this request that have already been registered on sync objects
-             */
-            FreeResource(pAwaitUnion->header.delete_id, X11_RESTYPE_NONE);
             client->errorValue = pProtocolWaitConds->counter;
-            return SyncErrorBase + XSyncBadCounter;
+            status = SyncErrorBase + XSyncBadCounter;
+            break;
         }
 
         /* sanity checks are in SyncInitTrigger */
@@ -1692,13 +1717,8 @@ ProcSyncAwait(ClientPtr client)
         status = SyncInitTrigger(client, &pAwait->trigger,
                                  pProtocolWaitConds->counter, RTCounter,
                                  XSyncCAAllTrigger);
-        if (status != Success) {
-            /*  this should take care of removing any triggers created by
-             *  this request that have already been registered on sync objects
-             */
-            FreeResource(pAwaitUnion->header.delete_id, X11_RESTYPE_NONE);
-            return status;
-        }
+        if (status != Success)
+            break;
         /* this is not a mistake -- same function works for both cases */
         pAwait->trigger.TriggerFired = SyncAwaitTriggerFired;
         pAwait->trigger.CounterDestroyed = SyncAwaitTriggerFired;
@@ -1710,9 +1730,24 @@ ProcSyncAwait(ClientPtr client)
         pAwaitUnion->header.num_waitconditions++;
     }
 
-    SyncAwaitEpilogue(client, items, pAwaitUnion);
+    /* Roll back partial registration before recomputing the brackets. */
+    if (status != Success)
+        FreeResource(pAwaitUnion->header.delete_id, X11_RESTYPE_NONE);
 
-    return Success;
+    syncBracketBatch = previousBracketBatch;
+    while (!xorg_list_is_empty(&bracketBatch)) {
+        SyncSystemCounter *sys =
+            xorg_list_first_entry(&bracketBatch, SyncSystemCounter,
+                                  pendingBrackets);
+
+        xorg_list_del(&sys->pendingBrackets);
+        SyncComputeBracketValues(sys->info.pCounter);
+    }
+
+    if (status == Success)
+        SyncAwaitEpilogue(client, items, pAwaitUnion);
+
+    return status;
 }
 
 /*
