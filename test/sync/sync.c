@@ -21,9 +21,9 @@
  * IN THE SOFTWARE.
  */
 
-#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <limits.h>
 #include <xcb/sync.h>
 
@@ -328,6 +328,118 @@ test_comparison_alarm_rearm(xcb_connection_t *c)
     }
 }
 
+static void
+test_change_alarm_rejected(xcb_connection_t *c)
+{
+    xcb_sync_alarm_t alarm = xcb_generate_id(c);
+    uint32_t mask = XCB_SYNC_CA_VALUE | XCB_SYNC_CA_TEST_TYPE |
+                    XCB_SYNC_CA_DELTA | XCB_SYNC_CA_EVENTS;
+    uint32_t values[] = { 0, 5, UINT32_MAX, 0, 2, 0 };
+
+    xcb_sync_create_alarm(c, alarm, 0, NULL);
+    xcb_generic_error_t *error =
+        xcb_request_check(c, xcb_sync_change_alarm_checked(c, alarm, mask, values));
+    if (!error || error->error_code != XCB_VALUE) {
+        fprintf(stderr, "Invalid alarm test type did not return BadValue\n");
+        exit(1);
+    }
+    free(error);
+
+    xcb_sync_query_alarm_reply_t *reply =
+        xcb_sync_query_alarm_reply(c, xcb_sync_query_alarm(c, alarm), NULL);
+    if (!reply || pack_sync_value(reply->trigger.wait_value) != 0 ||
+        reply->trigger.test_type != XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON ||
+        pack_sync_value(reply->delta) != 1 || !reply->events) {
+        fprintf(stderr, "Rejected request changed alarm attributes\n");
+        exit(1);
+    }
+    free(reply);
+    xcb_sync_destroy_alarm(c, alarm);
+}
+
+static void
+test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
+{
+    static const char counter_name[] = "SERVERTIME";
+    const uint32_t period_ms = 50;
+    const size_t wire_alignment = 4;
+    xcb_sync_counter_t counter = XCB_NONE;
+    xcb_sync_alarm_t alarm = xcb_generate_id(c);
+    xcb_sync_list_system_counters_reply_t *reply =
+        xcb_sync_list_system_counters_reply(c, xcb_sync_list_system_counters(c),
+                                            NULL);
+    if (!reply) {
+        fprintf(stderr, "Could not list system counters\n");
+        exit(1);
+    }
+
+    xcb_sync_systemcounter_iterator_t it =
+        xcb_sync_list_system_counters_counters_iterator(reply);
+    const xcb_sync_systemcounter_t *entry = it.data;
+
+    for (int i = 0; i < it.rem; i++) {
+        /* The wire name starts just after name_len, inside the C padding. */
+        const char *name = (const char *) (&entry->name_len + 1);
+        size_t length = name - (const char *) entry + entry->name_len;
+
+        if (entry->name_len == sizeof(counter_name) - 1 &&
+            memcmp(name, counter_name, sizeof(counter_name) - 1) == 0) {
+            counter = entry->counter;
+            break;
+        }
+        length = (length + wire_alignment - 1) & ~(wire_alignment - 1);
+        entry = (const xcb_sync_systemcounter_t *) ((const char *) entry + length);
+    }
+    free(reply);
+    if (counter == XCB_NONE) {
+        fprintf(stderr, "Could not find %s\n", counter_name);
+        exit(1);
+    }
+
+    uint32_t mask = XCB_SYNC_CA_COUNTER | XCB_SYNC_CA_VALUE_TYPE |
+                    XCB_SYNC_CA_DELTA;
+    uint32_t values[] = { counter, XCB_SYNC_VALUETYPE_RELATIVE, 0, period_ms };
+    xcb_generic_error_t *error =
+        xcb_request_check(c, xcb_sync_create_alarm_checked(c, alarm, mask, values));
+    if (error) {
+        fprintf(stderr, "Could not create %s alarm\n", counter_name);
+        exit(1);
+    }
+
+    /* A relative threshold of zero fires immediately. The next event
+     * requires a system-counter wakeup at the rearmed threshold.
+     */
+    int count = 0;
+    int64_t first_value = 0;
+    while (count < 2) {
+        xcb_generic_event_t *event = xcb_wait_for_event(c);
+        if (!event) {
+            fprintf(stderr, "Connection closed while waiting for alarm\n");
+            exit(1);
+        }
+
+        if (event->response_type == first_event + XCB_SYNC_ALARM_NOTIFY) {
+            xcb_sync_alarm_notify_event_t *notify =
+                (xcb_sync_alarm_notify_event_t *) event;
+
+            if (notify->alarm == alarm) {
+                int64_t value = pack_sync_value(notify->alarm_value);
+
+                if (count == 0)
+                    first_value = value;
+                else if (value != first_value + period_ms) {
+                    fprintf(stderr, "Unexpected rearmed %s threshold\n", counter_name);
+                    exit(1);
+                }
+
+                count++;
+            }
+        }
+        free(event);
+    }
+    xcb_sync_destroy_alarm(c, alarm);
+}
+
 int main(int argc, char **argv)
 {
     int screen;
@@ -346,6 +458,8 @@ int main(int argc, char **argv)
     test_change_alarm_value(c);
     test_change_alarm_delta(c);
     test_comparison_alarm_rearm(c);
+    test_change_alarm_rejected(c);
+    test_servertime_alarm_rearm(c, ext->first_event);
 
     xcb_disconnect(c);
     exit(0);
