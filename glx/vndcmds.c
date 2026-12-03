@@ -162,7 +162,7 @@ static int CommonLoseCurrent(ClientPtr client, GlxContextTagInfo *tagInfo)
     int ret;
 
     ret = tagInfo->vendor->glxvc.makeCurrent(client,
-            tagInfo->tag, // No old context tag,
+            tagInfo->tag,
             None, None, None, 0);
 
     return ret;
@@ -170,6 +170,7 @@ static int CommonLoseCurrent(ClientPtr client, GlxContextTagInfo *tagInfo)
 
 static int CommonMakeNewCurrent(ClientPtr client,
         GlxServerVendor *vendor,
+        GLXContextTag oldContextTag,
         GLXDrawable drawable,
         GLXDrawable readdrawable,
         GLXContextID context,
@@ -182,7 +183,7 @@ static int CommonMakeNewCurrent(ClientPtr client,
 
     if (tagInfo) {
         ret = vendor->glxvc.makeCurrent(client,
-                0, // No old context tag,
+                oldContextTag,
                 drawable, readdrawable, context,
                 tagInfo->tag);
 
@@ -229,47 +230,43 @@ static int CommonMakeCurrent(ClientPtr client,
         }
     }
 
-    if (oldTag == NULL && newVendor == NULL) {
-        // Nothing to do here. Just send a successful reply.
-        reply.contextTag = 0;
-    } else if (oldTag != NULL && newVendor != NULL
-            && oldTag->context == context
-            && oldTag->drawable == drawable
-            && oldTag->readdrawable == readdrawable)
-    {
-        // The old and new values are all the same, so send a successful reply.
-        reply.contextTag = oldTag->tag;
-    } else {
-        // TODO: For switching contexts in a single vendor, just make one
-        // makeCurrent call?
-
-        // TODO: When changing vendors, would it be better to do the
-        // MakeCurrent(new) first, then the LoseCurrent(old)?
-        // If the MakeCurrent(new) fails, then the old context will still be current.
-        // If the LoseCurrent(old) fails, then we can (probably) undo the MakeCurrent(new) with
-        // a LoseCurrent(old).
-        // But, if the recovery LoseCurrent(old) fails, then we're really in a bad state.
-
-        // Clear the old context first.
+    if (newVendor == NULL) {
         if (oldTag != NULL) {
             int ret = CommonLoseCurrent(client, oldTag);
-            if (ret != Success) {
+            if (ret != Success)
                 return ret;
-            }
-            // Free the old tag before calling CommonMakeNewCurrent(),
-            // which may call GlxAllocContextTag() and realloc the
-            // contextTags array, invalidating the oldTag pointer.
             GlxFreeContextTag(oldTag);
-            oldTag = NULL;
         }
+    } else if (oldTag != NULL
+            && oldTag->context == context
+            && oldTag->drawable == drawable
+            && oldTag->readdrawable == readdrawable) {
+        reply.contextTag = oldTag->tag;
+    } else {
+        GlxServerVendor *oldVendor = oldTag ? oldTag->vendor : NULL;
+        int ret = CommonMakeNewCurrent(client, newVendor,
+                                       oldVendor == newVendor ? oldContextTag : 0,
+                                       drawable, readdrawable, context, &reply.contextTag);
+        if (ret != Success)
+            return ret;
 
-        if (newVendor != NULL) {
-            int ret = CommonMakeNewCurrent(client, newVendor, drawable, readdrawable, context, &reply.contextTag);
-            if (ret != Success) {
-                return ret;
+        if (oldVendor != NULL) {
+            /* Allocating the new tag can move the context tag array. */
+            oldTag = GlxLookupContextTag(client, oldContextTag);
+            if (oldVendor != newVendor) {
+                ret = CommonLoseCurrent(client, oldTag);
+                if (ret != Success) {
+                    GlxContextTagInfo *newTag =
+                        GlxLookupContextTag(client, reply.contextTag);
+
+                    /* Keep the tag for client teardown if unbinding fails. */
+                    if (CommonLoseCurrent(client, newTag) == Success)
+                        GlxFreeContextTag(newTag);
+                    return ret;
+                }
             }
-        } else {
-            reply.contextTag = 0;
+
+            GlxFreeContextTag(oldTag);
         }
     }
 
