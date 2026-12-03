@@ -35,6 +35,8 @@
  * Silicon Graphics, Inc.
  */
 
+#include "list.h"
+
 struct __GLXcontext {
     void (*destroy) (__GLXcontext * context);
     int (*makeCurrent) (__GLXcontext * context);
@@ -48,10 +50,7 @@ struct __GLXcontext {
     int (*releaseTexImage) (__GLXcontext * baseContext,
                             int buffer, __GLXdrawable * pixmap);
 
-    /*
-     ** list of context structs
-     */
-    __GLXcontext *next;
+    struct xorg_list link;
 
     /*
      ** config struct for this context
