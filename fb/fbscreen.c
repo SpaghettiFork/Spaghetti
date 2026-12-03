@@ -101,8 +101,8 @@ fbSetupScreen(ScreenPtr pScreen, void *pbits, /* pointer to screen bitmap */
         return FALSE;
     pScreen->defColormap = FakeClientID(0);
     if (bpp > 1) {
-	/* let CreateDefColormap do whatever it wants for pixels */
-	pScreen->blackPixel = pScreen->whitePixel = (Pixel) 0;
+        /* let CreateDefColormap do whatever it wants for pixels */
+        pScreen->blackPixel = pScreen->whitePixel = (Pixel)0;
     }
     pScreen->QueryBestSize = fbQueryBestSize;
     /* SaveScreen */
@@ -121,9 +121,9 @@ fbSetupScreen(ScreenPtr pScreen, void *pbits, /* pointer to screen bitmap */
     pScreen->UnrealizeFont = fbUnrealizeFont;
     pScreen->CreateGC = fbCreateGC;
     if (bpp == 1) {
-	pScreen->CreateColormap = mfbCreateColormap;
+        pScreen->CreateColormap = mfbCreateColormap;
     } else {
-	pScreen->CreateColormap = fbInitializeColormap;
+        pScreen->CreateColormap = fbInitializeColormap;
     }
     pScreen->DestroyColormap = (void (*)(ColormapPtr)) NoopDDA;
     pScreen->InstallColormap = fbInstallColormap;
