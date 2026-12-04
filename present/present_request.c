@@ -378,6 +378,7 @@ sproc_present_notify_msc(ClientPtr client)
     REQUEST_SIZE_MATCH(xPresentNotifyMSCReq);
 
     swapl(&stuff->window);
+    swapl(&stuff->serial);
     swapll(&stuff->target_msc);
     swapll(&stuff->divisor);
     swapll(&stuff->remainder);
@@ -436,6 +437,9 @@ sproc_present_pixmap_synced(ClientPtr client)
     swapll(&stuff->target_msc);
     swapll(&stuff->divisor);
     swapll(&stuff->remainder);
+
+    SwapRestL(stuff);
+
     return (*proc_present_vector[stuff->presentReqType]) (client);
 }
 #endif /* DRI3 */
