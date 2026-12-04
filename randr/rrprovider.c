@@ -212,14 +212,17 @@ ProcRRGetProviderInfo (ClientPtr client)
     i = 0;
     if (provider->offload_sink) {
         providers[i] = provider->offload_sink->id;
-        if (client->swapped)
-            swapl(&providers[i]);
         prov_cap[i] = RR_Capability_SinkOffload;
-        if (client->swapped)
+        if (provider->offload_sink == provider->output_source)
+            prov_cap[i] |= RR_Capability_SourceOutput;
+        if (client->swapped) {
+            swapl(&providers[i]);
             swapl(&prov_cap[i]);
+        }
         i++;
     }
-    if (provider->output_source) {
+    if (provider->output_source &&
+        provider->output_source != provider->offload_sink) {
         providers[i] = provider->output_source->id;
         prov_cap[i] = RR_Capability_SourceOutput;
         if (client->swapped) {
