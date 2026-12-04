@@ -60,7 +60,7 @@ typedef struct {
     int width;                  /* delta to add to a framebuffer addr to move one row down */
     int xsize;
     int ysize;
-} miScreenInitParmsRec, *miScreenInitParmsPtr;
+} miScreenInitParmsRec;
 
 /* per-screen private data */
 static DevPrivateKeyRec miScreenPrivKeyRec;
@@ -69,6 +69,8 @@ static DevPrivateKeyRec miScreenPrivKeyRec;
 
 typedef struct {
     CloseScreenProcPtr CloseScreen;
+    miScreenInitParmsRec init;
+    Bool resourcesPending;
 } miScreenRec, *miScreenPtr;
 
 #define miGetScreenPriv(s) ((miScreenPtr)(dixLookupPrivate(&(s)->devPrivates, miScreenPrivKey)))
@@ -171,13 +173,11 @@ miSourceValidate(DrawablePtr pDrawable, int x, int y, int w, int h,
 Bool
 miCreateScreenResources(ScreenPtr pScreen)
 {
-    miScreenInitParmsPtr pScrInitParms;
+    miScreenPtr pScreenPriv = miGetScreenPriv(pScreen);
+    const miScreenInitParmsRec *pScrInitParms = &pScreenPriv->init;
     void *value;
 
-    pScrInitParms = (miScreenInitParmsPtr) pScreen->devPrivate;
-    
-    /* we need our miScreenInitParmsPtr at this point */
-    BUG_RETURN_VAL(!pScrInitParms, FALSE);
+    BUG_RETURN_VAL(!pScreenPriv->resourcesPending, FALSE);
 
     /* if width is non-zero, pScreen->devPrivate will be a pixmap
      * else it will just take the value pbits
@@ -199,35 +199,17 @@ miCreateScreenResources(ScreenPtr pScreen)
                                              BitsPerPixel(pScreen->rootDepth),
                                              PixmapBytePad(pScrInitParms->width,
                                                            pScreen->rootDepth),
-                                             pScrInitParms->pbits))
+                                             pScrInitParms->pbits)) {
+            (*pScreen->DestroyPixmap) (pPixmap);
             return FALSE;
+        }
         value = (void *) pPixmap;
     }
     else {
         value = pScrInitParms->pbits;
     }
-    free(pScreen->devPrivate);  /* freeing miScreenInitParmsRec */
+    pScreenPriv->resourcesPending = FALSE;
     pScreen->devPrivate = value;        /* pPixmap or pbits */
-    return TRUE;
-}
-
-static Bool
-miScreenDevPrivateInit(ScreenPtr pScreen, int width, void *pbits, int xsize, int ysize)
-{
-    miScreenInitParmsPtr pScrInitParms;
-
-    /* Stash pbits and width in a short-lived miScreenInitParmsRec attached
-     * to the screen, until CreateScreenResources can put them in the
-     * screen pixmap.
-     */
-    pScrInitParms = malloc(sizeof(miScreenInitParmsRec));
-    if (!pScrInitParms)
-        return FALSE;
-    pScrInitParms->pbits = pbits;
-    pScrInitParms->width = width;
-    pScrInitParms->xsize = xsize;
-    pScrInitParms->ysize = ysize;
-    pScreen->devPrivate = (void *) pScrInitParms;
     return TRUE;
 }
 
@@ -257,9 +239,21 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
              VisualRec * visuals        /* supported visuals */
     )
 {
+    miScreenPtr pScreenPriv;
+
     if (!dixRegisterPrivateKey(&miScreenPrivKeyRec, PRIVATE_SCREEN,
                                sizeof(miScreenRec)))
         return FALSE;
+
+    pScreenPriv = miGetScreenPriv(pScreen);
+    pScreenPriv->init = (miScreenInitParmsRec) {
+        .pbits = pbits,
+        .width = width,
+        .xsize = xsize,
+        .ysize = ysize,
+    };
+    pScreenPriv->resourcesPending = TRUE;
+    pScreen->devPrivate = NULL;
 
     pScreen->width = xsize;
     pScreen->height = ysize;
@@ -285,8 +279,6 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
 #ifdef MITSHM
         ShmRegisterFbFuncs(pScreen);
 #endif
-        miScreenPtr pScreenPriv = miGetScreenPriv(pScreen);
-
         pScreenPriv->CloseScreen = pScreen->CloseScreen;
         pScreen->CloseScreen = miCloseScreen;
     }
@@ -326,7 +318,7 @@ miScreenInit(ScreenPtr pScreen, void *pbits,  /* pointer to screen bits */
 
     miSetZeroLineBias(pScreen, DEFAULTZEROLINEBIAS);
 
-    return miScreenDevPrivateInit(pScreen, width, pbits, xsize, ysize);
+    return TRUE;
 }
 
 DevPrivateKeyRec miZeroLineScreenKeyRec;
