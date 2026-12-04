@@ -91,7 +91,7 @@ struct __GLXcontext {
     /*
      ** Current rendering mode for this context.
      */
-    GLenum renderMode;
+    GLshort renderMode;
 
     /**
      * Reset notification strategy used when a GPU reset occurs.
