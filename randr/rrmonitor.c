@@ -93,7 +93,7 @@ RRMonitorSetFromServer(RRCrtcPtr crtc, RRMonitorPtr monitor)
     monitor->pScreen = crtc->pScreen;
     monitor->numOutputs = crtc->numOutputs;
     monitor->outputs = calloc(crtc->numOutputs, sizeof(RROutput));
-    if (!monitor->outputs)
+    if (!monitor->outputs && crtc->numOutputs)
         return FALSE;
     for (o = 0; o < crtc->numOutputs; o++)
         monitor->outputs[o] = crtc->outputs[o]->id;
@@ -214,7 +214,7 @@ RRMonitorInitList(ScreenPtr screen, RRMonitorListPtr mon_list, Bool get_active)
     mon_list->num_crtcs = numCrtcs;
 
     mon_list->server_crtc = calloc(numCrtcs * 2, sizeof (RRCrtcPtr));
-    if (!mon_list->server_crtc)
+    if (!mon_list->server_crtc && numCrtcs)
         return FALSE;
 
     /* Collect pointers to all of the active crtcs */
@@ -310,7 +310,7 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
 {
     rrScrPrivPtr        pScrPriv = rrGetScrPriv(screen);
     RRMonitorListRec    list;
-    int                 m, c;
+    int                 m, c, nmon;
     RRMonitorPtr        mon, monitors;
     Bool                has_primary = FALSE;
 
@@ -320,8 +320,9 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
     if (!RRMonitorInitList(screen, &list, get_active))
         return FALSE;
 
-    monitors = calloc(list.num_client + list.num_server, sizeof (RRMonitorRec));
-    if (!monitors) {
+    nmon = list.num_client + list.num_server;
+    monitors = calloc(nmon, sizeof (RRMonitorRec));
+    if (!monitors && nmon) {
         RRMonitorFiniList(&list);
         return FALSE;
     }
@@ -331,11 +332,13 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
     /* Fill in the primary monitor data first
      */
     if (list.client_primary >= 0) {
-        RRMonitorSetFromClient(pScrPriv->monitors[list.client_primary], mon);
+        if (!RRMonitorSetFromClient(pScrPriv->monitors[list.client_primary], mon))
+            goto fail;
         has_primary = TRUE;
         mon++;
     } else if (list.server_primary >= 0) {
-        RRMonitorSetFromServer(list.server_crtc[list.server_primary], mon);
+        if (!RRMonitorSetFromServer(list.server_crtc[list.server_primary], mon))
+            goto fail;
         has_primary = TRUE;
         mon++;
     }
@@ -354,7 +357,8 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
                 continue;
             }
         }
-        RRMonitorSetFromClient(pScrPriv->monitors[m], mon);
+        if (!RRMonitorSetFromClient(pScrPriv->monitors[m], mon))
+            goto fail;
         if (has_primary)
             mon->primary = FALSE;
         else if (mon->primary)
@@ -372,7 +376,8 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
         if (!list.server_crtc[c])
             continue;
 
-        RRMonitorSetFromServer(crtc, mon);
+        if (!RRMonitorSetFromServer(crtc, mon))
+            goto fail;
         if (has_primary)
             mon->primary = FALSE;
         else if (mon->primary)
@@ -381,9 +386,14 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
     }
 
     RRMonitorFiniList(&list);
-    *nmon_ret = list.num_client + list.num_server;
+    *nmon_ret = nmon;
     *monitors_ret = monitors;
     return TRUE;
+
+ fail:
+    RRMonitorFreeList(monitors, nmon);
+    RRMonitorFiniList(&list);
+    return FALSE;
 }
 
 int
