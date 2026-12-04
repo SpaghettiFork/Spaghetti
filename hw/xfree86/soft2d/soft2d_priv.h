@@ -135,7 +135,7 @@ Bool
 soft2d_screen_init(ScreenPtr screen);
 
 Bool
-soft2d_sync_init(ScreenPtr screen, struct soft2d_screen_priv *spriv);
+soft2d_sync_init(ScreenPtr screen);
 
 Bool
 soft2d_destroy_pixmap(PixmapPtr pixmap);
