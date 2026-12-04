@@ -208,8 +208,7 @@ present_re_execute(present_vblank_ptr vblank)
 {
     uint64_t            ust = 0, crtc_msc = 0;
 
-    if (vblank->crtc)
-        (void) present_get_ust_msc(vblank->screen, vblank->crtc, &ust, &crtc_msc);
+    (void) present_get_ust_msc(vblank->screen, vblank->crtc, &ust, &crtc_msc);
 
     present_execute(vblank, ust, crtc_msc);
 }
