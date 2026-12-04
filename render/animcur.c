@@ -55,7 +55,6 @@ typedef struct _AnimCurElt {
 typedef struct _AnimCur {
     int nelt;                   /* number of elements in the elts array */
     AnimCurElt *elts;           /* actually allocated right after the structure */
-    OsTimerPtr timer;
 } AnimCurRec, *AnimCurPtr;
 
 typedef struct _AnimScrPriv {
@@ -68,6 +67,11 @@ typedef struct _AnimScrPriv {
     RecolorCursorProcPtr RecolorCursor;
 } AnimCurScreenRec, *AnimCurScreenPtr;
 
+typedef struct _AnimCurDevice {
+    OsTimerPtr timer;
+    CursorPtr cursor;
+} AnimCurDeviceRec, *AnimCurDevicePtr;
+
 static unsigned char empty[4];
 
 static CursorBits animCursorBits = {
@@ -75,10 +79,12 @@ static CursorBits animCursorBits = {
 };
 
 static DevPrivateKeyRec AnimCurScreenPrivateKeyRec;
+static DevPrivateKeyRec AnimCurDevicePrivateKeyRec;
 
 #define IsAnimCur(c)	    ((c) && ((c)->bits == &animCursorBits))
 #define GetAnimCur(c)	    ((AnimCurPtr) ((((char *)(c) + CURSOR_REC_SIZE))))
 #define GetAnimCurScreen(s) ((AnimCurScreenPtr)dixLookupPrivate(&(s)->devPrivates, &AnimCurScreenPrivateKeyRec))
+#define GetAnimCurDevice(d) ((AnimCurDevicePtr)dixLookupPrivate(&(d)->devPrivates, &AnimCurDevicePrivateKeyRec))
 
 #define Wrap(as,s,elt,func) (((as)->elt = (s)->elt), (s)->elt = func)
 #define Unwrap(as,s,elt)    ((s)->elt = (as)->elt)
@@ -133,7 +139,7 @@ AnimCurTimerNotify(OsTimerPtr timer, CARD32 now, void *arg)
     ScreenPtr pScreen = dev->spriteInfo->anim.pScreen;
     AnimCurScreenPtr as = GetAnimCurScreen(pScreen);
 
-    AnimCurPtr ac = GetAnimCur(dev->spriteInfo->sprite->current);
+    AnimCurPtr ac = GetAnimCur(GetAnimCurDevice(dev)->cursor);
     int elt = (dev->spriteInfo->anim.elt + 1) % ac->nelt;
     DisplayCursorProcPtr DisplayCursor = pScreen->DisplayCursor;
 
@@ -152,49 +158,70 @@ AnimCurTimerNotify(OsTimerPtr timer, CARD32 now, void *arg)
     return ac->elts[elt].delay;
 }
 
-static void
-AnimCurCancelTimer(DeviceIntPtr pDev)
+void
+AnimCurDeviceCleanup(DeviceIntPtr pDev)
 {
-    CursorPtr cur = pDev->spriteInfo->sprite ?
-                    pDev->spriteInfo->sprite->current : NULL;
+    AnimCurDevicePtr ad;
 
-    if (IsAnimCur(cur))
-        TimerCancel(GetAnimCur(cur)->timer);
+    if (!dixPrivateKeyRegistered(&AnimCurDevicePrivateKeyRec))
+        return;
+
+    ad = GetAnimCurDevice(pDev);
+    TimerFree(ad->timer);
+    ad->timer = NULL;
+    ad->cursor = NULL;
+    pDev->spriteInfo->anim.pCursor = NULL;
+    pDev->spriteInfo->anim.pScreen = NULL;
+    pDev->spriteInfo->anim.elt = 0;
 }
 
 static Bool
 AnimCurDisplayCursor(DeviceIntPtr pDev, ScreenPtr pScreen, CursorPtr pCursor)
 {
     AnimCurScreenPtr as = GetAnimCurScreen(pScreen);
-    Bool ret = TRUE;
+    SpriteInfoPtr spriteInfo = pDev->spriteInfo;
+    AnimCurDevicePtr ad;
+    CursorPtr frame = pCursor;
+    Bool same, ret;
+    AnimCurPtr ac = NULL;
+    int elt = 0;
 
     if (IsFloating(pDev))
         return FALSE;
 
-    Unwrap(as, pScreen, DisplayCursor);
+    ad = GetAnimCurDevice(pDev);
+    same = pCursor == ad->cursor;
+    if (!same) {
+        TimerCancel(ad->timer);
+        ad->cursor = NULL;
+        spriteInfo->anim.pCursor = NULL;
+        spriteInfo->anim.pScreen = NULL;
+    }
+
     if (IsAnimCur(pCursor)) {
-        if (pCursor != pDev->spriteInfo->sprite->current) {
-            AnimCurPtr ac = GetAnimCur(pCursor);
+        ac = GetAnimCur(pCursor);
+        if (same)
+            elt = spriteInfo->anim.elt;
+        frame = ac->elts[elt].pCursor;
+    }
 
-            AnimCurCancelTimer(pDev);
-            ret = (*pScreen->DisplayCursor) (pDev, pScreen,
-                                             ac->elts[0].pCursor);
-
-            if (ret) {
-                pDev->spriteInfo->anim.elt = 0;
-                pDev->spriteInfo->anim.pCursor = pCursor;
-                pDev->spriteInfo->anim.pScreen = pScreen;
-
-                ac->timer = TimerSet(ac->timer, 0, ac->elts[0].delay,
-                                     AnimCurTimerNotify, pDev);
+    Unwrap(as, pScreen, DisplayCursor);
+    ret = (*pScreen->DisplayCursor) (pDev, pScreen, frame);
+    if (ret && ac) {
+        spriteInfo->anim.elt = elt;
+        spriteInfo->anim.pCursor = frame;
+        spriteInfo->anim.pScreen = pScreen;
+        if (!same) {
+            ad->cursor = pCursor;
+            ad->timer = TimerSet(ad->timer, 0, ac->elts[elt].delay,
+                                 AnimCurTimerNotify, pDev);
+            if (!ad->timer) {
+                ad->cursor = NULL;
+                spriteInfo->anim.pCursor = NULL;
+                spriteInfo->anim.pScreen = NULL;
+                ret = FALSE;
             }
         }
-    }
-    else {
-        AnimCurCancelTimer(pDev);
-        pDev->spriteInfo->anim.pCursor = 0;
-        pDev->spriteInfo->anim.pScreen = 0;
-        ret = (*pScreen->DisplayCursor) (pDev, pScreen, pCursor);
     }
     Wrap(as, pScreen, DisplayCursor, AnimCurDisplayCursor);
     return ret;
@@ -242,12 +269,9 @@ AnimCurUnrealizeCursor(DeviceIntPtr pDev, ScreenPtr pScreen, CursorPtr pCursor)
         AnimCurPtr ac = GetAnimCur(pCursor);
         int i;
 
-        if (pScreen->myNum == 0) {
-            TimerFree(ac->timer);
-            ac->timer = NULL;
+        if (pScreen->myNum == 0)
             for (i = 0; i < ac->nelt; i++)
                 FreeCursor(ac->elts[i].pCursor, 0);
-        }
         ret = TRUE;
     }
     else
@@ -282,6 +306,10 @@ AnimCurInit(ScreenPtr pScreen)
 {
     AnimCurScreenPtr as;
 
+    if (!dixRegisterPrivateKey(&AnimCurDevicePrivateKeyRec, PRIVATE_DEVICE,
+                               sizeof(AnimCurDeviceRec)))
+        return FALSE;
+
     if (!dixRegisterPrivateKey(&AnimCurScreenPrivateKeyRec, PRIVATE_SCREEN,
                                sizeof(AnimCurScreenRec)))
         return FALSE;
@@ -304,15 +332,14 @@ AnimCursorCreate(CursorPtr *cursors, CARD32 *deltas, int ncursor,
                  CursorPtr *ppCursor, ClientPtr client, XID cid)
 {
     CursorPtr pCursor;
-    int rc = BadAlloc, i;
+    int rc, i;
     AnimCurPtr ac;
 
     if (ncursor <= 0)
         return BadValue;
 
-    for (i = 0; i < screenInfo.numScreens; i++)
-        if (!GetAnimCurScreen(screenInfo.screens[i]))
-            return BadImplementation;
+    if (!dixPrivateKeyRegistered(&AnimCurScreenPrivateKeyRec))
+        return BadImplementation;
 
     for (i = 0; i < ncursor; i++)
         if (IsAnimCur(cursors[i]))
@@ -322,7 +349,7 @@ AnimCursorCreate(CursorPtr *cursors, CARD32 *deltas, int ncursor,
                                  sizeof(AnimCurRec) +
                                  ncursor * sizeof(AnimCurElt), 1);
     if (!pCursor)
-        return rc;
+        return BadAlloc;
     dixInitPrivates(pCursor, pCursor + 1, PRIVATE_CURSOR);
     pCursor->bits = &animCursorBits;
     pCursor->refcnt = 1;
@@ -338,15 +365,12 @@ AnimCursorCreate(CursorPtr *cursors, CARD32 *deltas, int ncursor,
     pCursor->id = cid;
 
     ac = GetAnimCur(pCursor);
-    ac->timer = TimerSet(NULL, 0, 0, AnimCurTimerNotify, NULL);
 
     /* security creation/labeling check */
-    if (ac->timer)
-        rc = XaceHookResourceAccess(client, cid, X11_RESTYPE_CURSOR, pCursor,
-                      X11_RESTYPE_NONE, NULL, DixCreateAccess);
+    rc = XaceHookResourceAccess(client, cid, X11_RESTYPE_CURSOR, pCursor,
+                                X11_RESTYPE_NONE, NULL, DixCreateAccess);
 
     if (rc != Success) {
-        TimerFree(ac->timer);
         dixFiniPrivates(pCursor, PRIVATE_CURSOR);
         free(pCursor);
         return rc;
