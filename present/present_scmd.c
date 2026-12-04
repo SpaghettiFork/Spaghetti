@@ -72,12 +72,9 @@ present_check_flip(RRCrtcPtr            crtc,
     WindowPtr                   root = screen->root;
     present_screen_priv_ptr     screen_priv = present_screen_priv(screen);
 
-    if (crtc) {
-        if (!(screen_priv = present_screen_priv(crtc->pScreen)))
-            return FALSE;
-    } else {
+    /* The window screen owns the scanout pixmap and handles unflips. */
+    if (!crtc || crtc->pScreen != screen)
         return FALSE;
-    }
 
     /* Make sure the window hasn't been redirected with Composite */
     window_pixmap = screen->GetWindowPixmap(window);
@@ -219,7 +216,7 @@ present_flip_try_ready(ScreenPtr screen)
     present_vblank_ptr  vblank;
 
     xorg_list_for_each_entry(vblank, &present_flip_queue, event_queue) {
-        if (vblank->queued) {
+        if (vblank->screen == screen && vblank->queued) {
             present_re_execute(vblank);
             return;
         }
@@ -514,9 +511,7 @@ present_execute(present_vblank_ptr vblank, uint64_t ust, uint64_t crtc_msc)
     WindowPtr window = vblank->window;
     PixmapPtr pixmap = vblank->pixmap;
     ScreenPtr screen = window->drawable.pScreen;
-    ScreenPtr crtc_screen = (vblank->crtc) ? vblank->crtc->pScreen : screen;
-    present_screen_priv_ptr screen_priv = (crtc_screen == screen) 
-        ? present_screen_priv(screen) : present_screen_priv(crtc_screen);
+    present_screen_priv_ptr screen_priv = present_screen_priv(screen);
 
     if (present_execute_wait(vblank, crtc_msc))
         return;

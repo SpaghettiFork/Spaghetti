@@ -91,10 +91,6 @@ present_vblank_init(present_vblank_ptr vblank,
     present_screen_priv_ptr     screen_priv = present_screen_priv(screen);
     PresentFlipReason           reason = PRESENT_FLIP_REASON_UNKNOWN;
 
-    if (target_crtc) {
-        screen_priv = present_screen_priv(target_crtc->pScreen);
-    }
-
 #ifdef DRI3
     vblank->efd = -1;
 #endif
