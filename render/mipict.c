@@ -266,23 +266,26 @@ miClipPictureReg(pixman_region16_t * pRegion,
 static inline Bool
 miClipPictureSrc(RegionPtr pRegion, PicturePtr pPicture, int dx, int dy)
 {
-    if (pPicture->clientClip) {
-        Bool result;
+    RegionPtr clip = pPicture->clientClip;
+    RegionRec translated;
+    Bool result;
 
-        pixman_region_translate(pPicture->clientClip,
-                                pPicture->clipOrigin.x + dx,
-                                pPicture->clipOrigin.y + dy);
+    if (!clip)
+        return TRUE;
 
-        result = RegionIntersect(pRegion, pRegion, pPicture->clientClip);
+    dx += pPicture->clipOrigin.x;
+    dy += pPicture->clipOrigin.y;
+    if (!dx && !dy)
+        return RegionIntersect(pRegion, pRegion, clip);
 
-        pixman_region_translate(pPicture->clientClip,
-                                -(pPicture->clipOrigin.x + dx),
-                                -(pPicture->clipOrigin.y + dy));
-
-        if (!result)
-            return FALSE;
+    RegionNull(&translated);
+    result = RegionCopy(&translated, clip);
+    if (result) {
+        RegionTranslate(&translated, dx, dy);
+        result = RegionIntersect(pRegion, pRegion, &translated);
     }
-    return TRUE;
+    RegionUninit(&translated);
+    return result;
 }
 
 static void
