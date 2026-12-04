@@ -711,8 +711,8 @@ present_scmd_replace_queued(present_vblank_ptr vblank)
             continue;
 
         /* Too late to abort now if TearFree execution already happened */
-        if (vblank->reason >= PRESENT_FLIP_REASON_DRIVER_TEARFREE &&
-            vblank->exec_msc == vblank->target_msc)
+        if (vbl->reason >= PRESENT_FLIP_REASON_DRIVER_TEARFREE &&
+            vbl->exec_msc == vbl->target_msc)
             continue;
 
         if (vbl == vblank)
