@@ -292,6 +292,9 @@ RRPostProviderPendingProperties(RRProviderPtr provider)
                                    pending_value->data, TRUE, FALSE) != Success)
             ret = FALSE;
     }
+    if (!ret)
+        provider->pendingProperties = TRUE;
+
     return ret;
 }
 

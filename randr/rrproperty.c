@@ -351,6 +351,9 @@ RRPostPendingProperties(RROutputPtr output)
                                    pending_value->data, TRUE, FALSE) != Success)
             ret = FALSE;
     }
+    if (!ret)
+        output->pendingProperties = TRUE;
+
     return ret;
 }
 
