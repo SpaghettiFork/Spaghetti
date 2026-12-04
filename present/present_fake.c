@@ -29,6 +29,7 @@ static struct xorg_list fake_vblank_queue;
 typedef struct present_fake_vblank {
     struct xorg_list            list;
     uint64_t                    event_id;
+    uint64_t                    target_msc;
     OsTimerPtr                  timer;
     ScreenPtr                   screen;
 } present_fake_vblank_rec, *present_fake_vblank_ptr;
@@ -43,13 +44,23 @@ present_fake_get_ust_msc(ScreenPtr screen, uint64_t *ust, uint64_t *msc)
     return Success;
 }
 
-static void
-present_fake_notify(ScreenPtr screen, uint64_t event_id)
+static CARD32
+present_fake_delay(ScreenPtr screen, uint64_t target_msc, uint64_t ust, uint64_t msc)
 {
-    uint64_t                    ust, msc;
+    /* OS timers compare deadlines using signed 32-bit differences. */
+    const CARD32 max_delay = INT32_MAX / 2;
+    const uint64_t interval = present_screen_priv(screen)->fake_interval;
+    uint64_t frames, remaining;
 
-    present_fake_get_ust_msc(screen, &ust, &msc);
-    present_event_notify(event_id, ust, msc);
+    if (!msc_is_after(target_msc, msc))
+        return 0;
+
+    frames = target_msc - ust / interval;
+    if (frames > (uint64_t) max_delay * 1000 / interval)
+        return max_delay;
+
+    remaining = frames * interval - ust % interval;
+    return (remaining + 999) / 1000;
 }
 
 static CARD32
@@ -57,12 +68,22 @@ present_fake_do_timer(OsTimerPtr timer,
                       CARD32 time,
                       void *arg)
 {
-    present_fake_vblank_ptr     fake_vblank = arg;
+    present_fake_vblank_ptr fake_vblank = arg;
+    uint64_t event_id = fake_vblank->event_id;
+    uint64_t ust, msc;
+    CARD32 delay;
 
-    present_fake_notify(fake_vblank->screen, fake_vblank->event_id);
+    present_fake_get_ust_msc(fake_vblank->screen, &ust, &msc);
+    delay = present_fake_delay(fake_vblank->screen, fake_vblank->target_msc,
+                               ust, msc);
+    if (delay)
+        return delay;
+
     xorg_list_del(&fake_vblank->list);
-    TimerFree(fake_vblank->timer);
+    TimerFree(timer);
     free(fake_vblank);
+
+    present_event_notify(event_id, ust, msc);
     return 0;
 }
 
@@ -86,16 +107,12 @@ present_fake_queue_vblank(ScreenPtr     screen,
                           uint64_t      event_id,
                           uint64_t      msc)
 {
-    present_screen_priv_ptr     screen_priv = present_screen_priv(screen);
-    uint64_t                    ust = msc * screen_priv->fake_interval;
-    uint64_t                    now = GetTimeInMicros();
-    INT32                       delay = ((int64_t) (ust - now)) / 1000;
-    present_fake_vblank_ptr     fake_vblank;
+    uint64_t ust, current_msc;
+    CARD32 delay;
+    present_fake_vblank_ptr fake_vblank;
 
-    if (delay <= 0) {
-        present_fake_notify(screen, event_id);
-        return Success;
-    }
+    present_fake_get_ust_msc(screen, &ust, &current_msc);
+    delay = present_fake_delay(screen, msc, ust, current_msc);
 
     fake_vblank = calloc (1, sizeof (present_fake_vblank_rec));
     if (!fake_vblank)
@@ -103,7 +120,10 @@ present_fake_queue_vblank(ScreenPtr     screen,
 
     fake_vblank->screen = screen;
     fake_vblank->event_id = event_id;
-    fake_vblank->timer = TimerSet(NULL, 0, delay, present_fake_do_timer, fake_vblank);
+    fake_vblank->target_msc = msc;
+    /* Deliver even an already-due event after the caller has queued it. */
+    fake_vblank->timer = TimerSet(NULL, 0, max(delay, 1),
+                                  present_fake_do_timer, fake_vblank);
     if (!fake_vblank->timer) {
         free(fake_vblank);
         return BadAlloc;
