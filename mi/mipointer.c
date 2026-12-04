@@ -110,8 +110,6 @@ static void miPointerDeviceCleanup(DeviceIntPtr pDev, ScreenPtr pScreen);
 static void miPointerMoveNoEvent(DeviceIntPtr pDev, ScreenPtr pScreen, int x,
                                  int y);
 
-static InternalEvent *mipointermove_events;   /* for WarpPointer MotionNotifies */
-
 Bool
 miPointerInitialize(ScreenPtr pScreen,
                     miPointerSpriteFuncPtr spriteFuncs,
@@ -148,7 +146,6 @@ miPointerInitialize(ScreenPtr pScreen,
     pScreen->DeviceCursorInitialize = miPointerDeviceInitialize;
     pScreen->DeviceCursorCleanup = miPointerDeviceCleanup;
 
-    mipointermove_events = NULL;
     return TRUE;
 }
 
@@ -165,8 +162,6 @@ miPointerCloseScreen(ScreenPtr pScreen)
 
     pScreen->CloseScreen = pScreenPriv->CloseScreen;
     free((void *) pScreenPriv);
-    FreeEventList(mipointermove_events, GetMaximumEventsNum());
-    mipointermove_events = NULL;
     return (*pScreen->CloseScreen) (pScreen);
 }
 
@@ -762,7 +757,6 @@ miPointerGetPosition(DeviceIntPtr pDev, int *x, int *y)
 void
 miPointerMove(DeviceIntPtr pDev, ScreenPtr pScreen, int x, int y)
 {
-    int i, nevents;
     int valuators[2];
     ValuatorMask mask;
 
@@ -772,22 +766,10 @@ miPointerMove(DeviceIntPtr pDev, ScreenPtr pScreen, int x, int y)
     valuators[0] = x;
     valuators[1] = y;
 
-    if (!mipointermove_events) {
-        mipointermove_events = InitEventList(GetMaximumEventsNum());
-
-        if (!mipointermove_events) {
-            FatalError("Could not allocate event store.\n");
-            return;
-        }
-    }
-
     valuator_mask_set_range(&mask, 0, 2, valuators);
-    nevents = GetPointerEvents(mipointermove_events, pDev, MotionNotify, 0,
-                               POINTER_SCREEN | POINTER_ABSOLUTE |
-                               POINTER_NORAW, &mask);
-
     input_lock();
-    for (i = 0; i < nevents; i++)
-        mieqEnqueue(pDev, &mipointermove_events[i]);
+    QueuePointerEvents(pDev, MotionNotify, 0,
+                       POINTER_SCREEN | POINTER_ABSOLUTE | POINTER_NORAW,
+                       &mask);
     input_unlock();
 }
