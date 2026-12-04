@@ -94,7 +94,8 @@ ProcRRSelectInput(ClientPtr client)
                          RROutputPropertyNotifyMask |
                          RRProviderChangeNotifyMask |
                          RRProviderPropertyNotifyMask |
-                         RRResourceChangeNotifyMask)) {
+                         RRResourceChangeNotifyMask |
+                         RRLeaseNotifyMask)) {
         ScreenPtr pScreen = pWin->drawable.pScreen;
 
         rrScrPriv(pScreen);
@@ -115,7 +116,6 @@ ProcRRSelectInput(ClientPtr client)
             pRREvent->next = NULL;
             pRREvent->client = client;
             pRREvent->window = pWin;
-            pRREvent->mask = stuff->enable;
             /*
              * add a resource that will be deleted when
              * the client goes away
@@ -143,6 +143,7 @@ ProcRRSelectInput(ClientPtr client)
             pRREvent->next = *pHead;
             *pHead = pRREvent;
         }
+        pRREvent->mask = stuff->enable;
         /*
          * Now see if the client needs an event
          */
