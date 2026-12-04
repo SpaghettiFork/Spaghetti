@@ -614,6 +614,11 @@ miGlyphs(CARD8 op,
             return;
         }
         pGC = GetScratchGC(pMaskPixmap->drawable.depth, pScreen);
+        if (!pGC) {
+            FreePicture(pMask, 0);
+            (*pScreen->DestroyPixmap) (pMaskPixmap);
+            return;
+        }
         ValidateGC(&pMaskPixmap->drawable, pGC);
         rect.x = 0;
         rect.y = 0;
