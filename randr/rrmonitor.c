@@ -332,9 +332,11 @@ RRMonitorMakeList(ScreenPtr screen, Bool get_active, RRMonitorPtr *monitors_ret,
      */
     if (list.client_primary >= 0) {
         RRMonitorSetFromClient(pScrPriv->monitors[list.client_primary], mon);
+        has_primary = TRUE;
         mon++;
     } else if (list.server_primary >= 0) {
         RRMonitorSetFromServer(list.server_crtc[list.server_primary], mon);
+        has_primary = TRUE;
         mon++;
     }
 
@@ -513,6 +515,7 @@ RRMonitorAdd(ClientPtr client, ScreenPtr screen, RRMonitorPtr monitor)
          */
         if (existing->name == monitor->name) {
             (void) RRMonitorDelete(client, screen, existing->name);
+            m--;
             continue;
         }
 
