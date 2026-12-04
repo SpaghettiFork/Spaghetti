@@ -109,6 +109,8 @@ extern GlyphPtr FindGlyph(GlyphSetPtr glyphSet, Glyph id);
 
 extern GlyphPtr AllocateGlyph(xGlyphInfo * gi, int format);
 
+extern void DestroyGlyph(GlyphPtr glyph);
+
 extern void FreeGlyph(GlyphPtr glyph, int format);
 
 extern Bool
