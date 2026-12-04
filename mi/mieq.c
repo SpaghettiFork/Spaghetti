@@ -59,10 +59,8 @@ in this Software without prior written authorization from The Open Group.
 #include <X11/extensions/dpmsconst.h>
 #endif
 
-/* Maximum size should be initial size multiplied by a power of 2 */
+/* Queue indexing relies on a power-of-two capacity. */
 #define QUEUE_INITIAL_SIZE                 512
-#define QUEUE_RESERVED_SIZE                 64
-#define QUEUE_MAXIMUM_SIZE                4096
 #define QUEUE_DROP_BACKTRACE_FREQUENCY     100
 #define QUEUE_DROP_BACKTRACE_MAX            10
 
@@ -89,20 +87,11 @@ static EventQueueRec miEventQueue;
 
 static CallbackListPtr miCallbacksWhenDrained = NULL;
 
-static inline size_t
-mieqNumEnqueued(EventQueuePtr eventQueue)
-{
-    if (eventQueue->nevents)
-        return (eventQueue->tail - eventQueue->head + eventQueue->nevents) % eventQueue->nevents;
-    else
-        return 0;
-}
-
 /* Pre-condition: Called with input_lock held */
 static Bool
 mieqGrowQueue(EventQueuePtr eventQueue, size_t new_nevents)
 {
-    size_t i, n_enqueued, first_hunk;
+    size_t i, n_enqueued = 0;
     EventRec *new_events;
 
     if (!eventQueue) {
@@ -119,11 +108,12 @@ mieqGrowQueue(EventQueuePtr eventQueue, size_t new_nevents)
         return FALSE;
     }
 
-    n_enqueued = mieqNumEnqueued(eventQueue);
-
     /* First copy the existing events */
-    first_hunk = eventQueue->nevents - eventQueue->head;
     if (eventQueue->events) {
+        size_t first_hunk = eventQueue->nevents - eventQueue->head;
+
+        n_enqueued = (eventQueue->tail - eventQueue->head) &
+            (eventQueue->nevents - 1);
         memcpy(new_events,
                &eventQueue->events[eventQueue->head],
                first_hunk * sizeof(EventRec));
@@ -195,15 +185,13 @@ mieqEnqueue(DeviceIntPtr pDev, InternalEvent *e)
 {
 #define MAX_TIME_SKEW_MS 10000
     unsigned int oldtail = miEventQueue.tail;
+    unsigned int nexttail = (oldtail + 1) & (miEventQueue.nevents - 1);
     InternalEvent *evt;
     int isMotion = 0;
     int evlen;
     Time time;
-    size_t n_enqueued;
 
     verify_internal_event(e);
-
-    n_enqueued = mieqNumEnqueued(&miEventQueue);
 
     /* avoid merging events from different devices */
     if (e->any.type == ET_Motion)
@@ -211,9 +199,10 @@ mieqEnqueue(DeviceIntPtr pDev, InternalEvent *e)
 
     if (isMotion && isMotion == miEventQueue.lastMotion &&
         oldtail != miEventQueue.head) {
+        nexttail = oldtail;
         oldtail = (oldtail - 1) & (miEventQueue.nevents - 1);
     }
-    else if (n_enqueued + 1 == miEventQueue.nevents) {
+    else if (nexttail == miEventQueue.head) {
         if (!mieqGrowQueue(&miEventQueue, miEventQueue.nevents << 1)) {
             /* Toss events which come in late.  Usually this means your server's
              * stuck in an infinite loop in the main thread.
@@ -242,6 +231,7 @@ mieqEnqueue(DeviceIntPtr pDev, InternalEvent *e)
             return;
         }
         oldtail = miEventQueue.tail;
+        nexttail = (oldtail + 1) & (miEventQueue.nevents - 1);
     }
 
     evlen = e->any.length;
@@ -262,7 +252,7 @@ mieqEnqueue(DeviceIntPtr pDev, InternalEvent *e)
     miEventQueue.events[oldtail].pDev = pDev;
 
     miEventQueue.lastMotion = isMotion;
-    miEventQueue.tail = (oldtail + 1) & (miEventQueue.nevents - 1);
+    miEventQueue.tail = nexttail;
 }
 
 /**
