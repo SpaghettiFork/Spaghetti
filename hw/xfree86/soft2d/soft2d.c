@@ -815,7 +815,7 @@ soft2d_init(ScreenPtr screen, struct gbm_device *gbm, int fd)
     spriv->saved_CloseScreen = screen->CloseScreen;
     screen->CloseScreen = soft2d_close_screen;
 
-    if (!soft2d_sync_init(screen, spriv)) {
+    if (!soft2d_sync_init(screen)) {
         xf86DrvMsg(scrn->scrnIndex, X_ERROR, "soft2d: SYNC initialization failed\n");
         return FALSE;
     }

@@ -80,15 +80,16 @@ soft2d_sync_create_fence(ScreenPtr screen, SyncFence *fence, Bool triggered)
 #endif
 
 Bool
-soft2d_sync_init(ScreenPtr screen, struct soft2d_screen_priv *spriv)
+soft2d_sync_init(ScreenPtr screen)
 {
 #if XSYNC
+    struct soft2d_screen_priv *spriv;
     SyncScreenFuncsPtr scrn_funcs;
 
-	if (!dixRegisterPrivateKey(&dri3_sync_fence_key,
-					   		   PRIVATE_SYNC_FENCE,
-							   sizeof (struct dri3_sync_fence)))
-		return FALSE;
+    if (!dixRegisterPrivateKey(&dri3_sync_fence_key,
+                               PRIVATE_SYNC_FENCE,
+                               sizeof(struct dri3_sync_fence)))
+        return FALSE;
 
 #ifdef HAVE_XSHMFENCE
     if (!miSyncShmScreenInit(screen))
@@ -98,6 +99,8 @@ soft2d_sync_init(ScreenPtr screen, struct soft2d_screen_priv *spriv)
         return FALSE;
 #endif
 
+    /* Sync initialization can reallocate the screen privates. */
+    spriv = soft2dGetScreenPriv(screen);
     scrn_funcs = miSyncGetScreenFuncs(screen);
     spriv->saved_sync_funcs.CreateFence = scrn_funcs->CreateFence;
     scrn_funcs->CreateFence = soft2d_sync_create_fence;
