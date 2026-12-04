@@ -96,7 +96,7 @@ extern void
 extern GlyphPtr FindGlyphByHash(unsigned char sha1[20], int format);
 
 extern int
-HashGlyph(xGlyphInfo * gi,
+HashGlyph(PictFormatPtr format, xGlyphInfo *gi,
           CARD8 *bits, unsigned long size, unsigned char sha1[20]);
 
 extern void

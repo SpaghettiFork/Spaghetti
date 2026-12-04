@@ -1073,7 +1073,7 @@ ProcRenderAddGlyphs(ClientPtr client)
         if (remain < size)
             break;
 
-        err = HashGlyph(&gi[i], bits, size, glyph_new->sha1);
+        err = HashGlyph(glyphSet->format, &gi[i], bits, size, glyph_new->sha1);
         if (err)
             goto bail;
 

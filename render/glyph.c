@@ -162,7 +162,7 @@ FindGlyphRef(GlyphHashPtr hash,
 }
 
 int
-HashGlyph(xGlyphInfo * gi,
+HashGlyph(PictFormatPtr format, xGlyphInfo *gi,
           CARD8 *bits, unsigned long size, unsigned char sha1[20])
 {
     sha1_context* ctx;
@@ -172,6 +172,7 @@ HashGlyph(xGlyphInfo * gi,
         return BadAlloc;
 
     sha1_init(ctx);
+    sha1_update(ctx, &format->direct, sizeof(format->direct));
     sha1_update(ctx, gi, sizeof(xGlyphInfo));
     sha1_update(ctx, bits, size);
     sha1_finalize(ctx, sha1);
