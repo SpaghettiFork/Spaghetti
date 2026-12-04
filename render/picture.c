@@ -643,13 +643,8 @@ PictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats)
     }
     for (n = 0; n < nformats; n++) {
         if (!AddResource
-            (formats[n].id, PictFormatType, (void *) (formats + n))) {
-            int i;
-            for (i = 0; i < n; i++)
-                FreeResource(formats[i].id, X11_RESTYPE_NONE);
-            free(formats);
-            return FALSE;
-        }
+            (formats[n].id, PictFormatType, (void *) (formats + n)))
+            goto fail_formats;
         if (formats[n].type == PictTypeIndexed) {
             VisualPtr pVisual =
                 PictureFindVisual(pScreen, formats[n].index.vid);
@@ -677,10 +672,8 @@ PictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats)
         formats[n].format = PICT_FORMAT(0, type, a, r, g, b);
     }
     ps = (PictureScreenPtr) malloc(sizeof(PictureScreenRec));
-    if (!ps) {
-        free(formats);
-        return FALSE;
-    }
+    if (!ps)
+        goto fail_formats;
     SetPictureScreen(pScreen, ps);
 
     ps->formats = formats;
@@ -694,6 +687,14 @@ PictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats)
 
     ps->subpixel = SubPixelUnknown;
 
+    if (!PictureSetDefaultFilters(pScreen)) {
+        SetPictureScreen(pScreen, NULL);
+        free(ps->filters);
+        free(ps->filterAliases);
+        free(ps);
+        goto fail_formats;
+    }
+
     ps->CloseScreen = pScreen->CloseScreen;
     ps->DestroyWindow = pScreen->DestroyWindow;
     ps->StoreColors = pScreen->StoreColors;
@@ -701,15 +702,13 @@ PictureInit(ScreenPtr pScreen, PictFormatPtr formats, int nformats)
     pScreen->CloseScreen = PictureCloseScreen;
     pScreen->StoreColors = PictureStoreColors;
 
-    if (!PictureSetDefaultFilters(pScreen)) {
-        PictureResetFilters(pScreen);
-        SetPictureScreen(pScreen, 0);
-        free(formats);
-        free(ps);
-        return FALSE;
-    }
-
     return TRUE;
+
+ fail_formats:
+    while (n > 0)
+        FreeResourceByType(formats[--n].id, PictFormatType, FALSE);
+    free(formats);
+    return FALSE;
 }
 
 static void

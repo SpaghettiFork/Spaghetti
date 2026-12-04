@@ -250,9 +250,10 @@ convolutionFilterValidateParams(ScreenPtr pScreen,
 Bool
 PictureSetDefaultFilters(ScreenPtr pScreen)
 {
-    if (!filterNames)
-        if (!PictureSetDefaultIds())
-            return FALSE;
+    if (!filterNames && !PictureSetDefaultIds()) {
+        PictureFreeFilterIds();
+        return FALSE;
+    }
     if (PictureAddFilter(pScreen, FilterNearest, 0, 1, 1) < 0)
         return FALSE;
     if (PictureAddFilter(pScreen, FilterBilinear, 0, 2, 2) < 0)
