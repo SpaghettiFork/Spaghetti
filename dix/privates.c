@@ -249,20 +249,33 @@ fixupExtensions(FixupFunc fixup, unsigned bytes)
 }
 
 static Bool
+fixupOneDefaultColormap(ScreenPtr pScreen, FixupFunc fixup, unsigned bytes)
+{
+    ColormapPtr cmap;
+
+    dixLookupResourceByType((void **) &cmap, pScreen->defColormap,
+                            RT_COLORMAP, serverClient, DixCreateAccess);
+    if (cmap &&
+        !fixup(&cmap->devPrivates,
+               pScreen->screenSpecificPrivates[PRIVATE_COLORMAP].offset,
+               bytes))
+        return FALSE;
+    return TRUE;
+}
+
+static Bool
 fixupDefaultColormaps(FixupFunc fixup, unsigned bytes)
 {
     int s;
 
-    for (s = 0; s < screenInfo.numScreens; s++) {
-        ColormapPtr cmap;
-
-        dixLookupResourceByType((void **) &cmap,
-                                screenInfo.screens[s]->defColormap, X11_RESTYPE_COLORMAP,
-                                serverClient, DixCreateAccess);
-        if (cmap &&
-            !fixup(&cmap->devPrivates, screenInfo.screens[s]->screenSpecificPrivates[PRIVATE_COLORMAP].offset, bytes))
+    for (s = 0; s < screenInfo.numScreens; s++)
+        if (!fixupOneDefaultColormap(screenInfo.screens[s], fixup, bytes))
             return FALSE;
-    }
+
+    for (s = 0; s < screenInfo.numGPUScreens; s++)
+        if (!fixupOneDefaultColormap(screenInfo.gpuscreens[s], fixup, bytes))
+            return FALSE;
+
     return TRUE;
 }
 
