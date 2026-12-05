@@ -250,6 +250,38 @@ ProcRRXineramaIsActive(ClientPtr client)
     return Success;
 }
 
+int
+RRXineramaOutputIndex(ScreenPtr screen, RROutput output)
+{
+    RRMonitorPtr monitors;
+    int count, index = -1;
+
+    if (!output ||
+        screen != screenInfo.screens[RR_XINERAMA_SCREEN])
+        return -1;
+
+    if (!CheckExtension(PANORAMIX_PROTOCOL_NAME) ||
+        !RRXineramaScreenActive(screen))
+        return -1;
+
+    RRGetInfo(screen, FALSE);
+    if (!RRMonitorMakeList(screen, TRUE, &monitors, &count))
+        return -1;
+
+    for (int i = 0; i < count && index < 0; i++) {
+        for (int j = 0; j < monitors[i].numOutputs; j++) {
+            if (monitors[i].outputs[j] == output) {
+                index = i;
+                break;
+            }
+        }
+    }
+
+    if (monitors)
+        RRMonitorFreeList(monitors, count);
+    return index;
+}
+
 static void
 RRXineramaWriteMonitor(ClientPtr client, RRMonitorPtr monitor)
 {

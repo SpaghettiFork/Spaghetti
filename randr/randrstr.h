@@ -1051,6 +1051,10 @@ extern _X_EXPORT int
 #ifdef XINERAMA
 extern _X_EXPORT void
  RRXineramaExtensionInit(void);
+
+/* Return the QueryScreens monitor index for a RandR output, or -1. */
+extern MEATBALL_EXPORT int
+ RRXineramaOutputIndex(ScreenPtr screen, RROutput output);
 #endif
 
 #endif                          /* _RANDRSTR_H_ */
