@@ -39,6 +39,7 @@
 #include <drm_mode.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -53,37 +54,93 @@ static Bool soft2d_modifiers_get(ScreenPtr screen, uint32_t format,
                                    uint32_t *num, uint64_t **modifiers);
 static Bool soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods);
 
-static void *
-soft2d_pixmap_map_bo(struct soft2d_pixmap_priv *ppriv, struct gbm_bo *bo)
+static void
+soft2d_release_backing(struct soft2d_pixmap_priv *priv)
 {
-    void *baddr;
-    size_t size;
-    int fd;
+    if (priv->bo_map_size) {
+        munmap(priv->bo_map, priv->bo_map_size);
+        close(priv->dma_buf_fd);
+    }
+    if (priv->bo)
+        gbm_bo_destroy(priv->bo);
+}
 
+static Bool
+soft2d_map_pixmap(PixmapPtr pixmap, struct gbm_bo *bo, int width, int height,
+                  uint32_t stride, uint32_t offset)
+{
+    ScreenPtr screen = pixmap->drawable.pScreen;
+    struct soft2d_pixmap_priv *priv = soft2dGetPixmapPriv(pixmap);
+    unsigned int row_size;
+    uint64_t end;
+    struct stat st;
+    off_t size;
+    void *base;
+    int fd, flags, access;
+    int prot = PROT_READ;
+
+    if (!width || !height)
+        return FALSE;
+
+    if (gbm_bo_get_plane_count(bo) != 1)
+        return FALSE;
+
+    row_size = PixmapBytePad(width, pixmap->drawable.depth);
+    if (stride < row_size || stride > INT_MAX)
+        return FALSE;
+    if (stride % sizeof(FbBits))
+        return FALSE;
+    if (offset % sizeof(FbBits))
+        return FALSE;
+
+    end = (uint64_t) offset + (uint64_t) (height - 1) * stride + row_size;
     fd = gbm_bo_get_fd(bo);
     if (fd < 0)
-        goto fail;
+        return FALSE;
 
-    size = lseek(fd, 0, SEEK_END);
-    if (size == (size_t) -1) {
+    flags = fcntl(fd, F_GETFL);
+    if (flags < 0) {
         close(fd);
-        goto fail;
+        return FALSE;
     }
 
-    baddr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    if (baddr == MAP_FAILED)
-        goto fail;
+    access = flags & O_ACCMODE;
+    if (access != O_RDONLY && access != O_RDWR) {
+        close(fd);
+        return FALSE;
+    }
+    if (access == O_RDWR)
+        prot |= PROT_WRITE;
 
-    ppriv->bo_map = baddr;
-    ppriv->bo_map_size = size;
-    return baddr;
+    size = lseek(fd, 0, SEEK_END);
+    if (size < 0 || (uint64_t) size > SIZE_MAX || end > (uint64_t) size ||
+        fstat(fd, &st) < 0) {
+        close(fd);
+        return FALSE;
+    }
 
-fail:
-    xf86DrvMsg(-1, X_ERROR, "Failed to map bo (%s)\n", strerror(errno));
-    ppriv->bo = NULL;
-    gbm_bo_destroy(bo);
-    return NULL;
+    base = mmap(NULL, size, prot, MAP_SHARED, fd, 0);
+    if (base == MAP_FAILED) {
+        close(fd);
+        return FALSE;
+    }
+
+    if (!screen->ModifyPixmapHeader(pixmap, width, height, 0, 0,
+                                    stride, (char *) base + offset)) {
+        munmap(base, size);
+        close(fd);
+        return FALSE;
+    }
+
+    soft2d_release_backing(priv);
+    priv->bo = bo;
+    priv->bo_map = base;
+    priv->bo_map_size = size;
+    priv->dma_buf_dev = st.st_dev;
+    priv->dma_buf_ino = st.st_ino;
+    priv->dma_buf_fd = fd;
+    priv->read_only = access == O_RDONLY;
+    return TRUE;
 }
 
 static Bool
@@ -97,6 +154,8 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
     PixmapPtr exported;
     void *baddr;
     GCPtr sgc;
+    struct soft2d_access access = { 0 };
+    Bool copied;
 
     pixmap_priv = soft2dGetPixmapPriv(pixmap);
 
@@ -123,6 +182,8 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
     }
 
     exported = fbCreatePixmap(screen, 0, 0, pixmap->drawable.depth, 0);
+    if (!exported)
+        return FALSE;
     exported_priv = soft2dGetPixmapPriv(exported);
 
     if (mods) {
@@ -152,34 +213,41 @@ soft2d_pixmap_make_exportable(PixmapPtr pixmap, Bool mods)
             goto map_fail;
     }
 
-    exported_priv->bo = bo;
-
-    baddr = soft2d_pixmap_map_bo(exported_priv, bo);
-    if (!baddr)
+    if (!soft2d_map_pixmap(exported, bo, pixmap->drawable.width,
+                           pixmap->drawable.height, gbm_bo_get_stride(bo),
+                           gbm_bo_get_offset(bo, 0))) {
+        gbm_bo_destroy(bo);
         goto map_fail;
-
-    screen->ModifyPixmapHeader(exported, pixmap->drawable.width,
-                               pixmap->drawable.height, 0, 0,
-                               gbm_bo_get_stride(bo), baddr);
+    }
+    baddr = exported->devPrivate.ptr;
 
     sgc = GetScratchGC(pixmap->drawable.depth, screen);
-    ValidateGC(&pixmap->drawable, sgc);
-    sgc->ops->CopyArea(&pixmap->drawable, &exported->drawable, sgc, 0, 0,
-                       pixmap->drawable.width, pixmap->drawable.height, 0, 0);
+    if (!sgc)
+        goto map_fail;
+    ValidateGC(&exported->drawable, sgc);
+    soft2d_add_access(&access, &pixmap->drawable, SOFT2D_READ);
+    soft2d_add_access(&access, &exported->drawable, SOFT2D_READ_WRITE);
+    copied = soft2d_begin_access(&access);
+    if (copied) {
+        fbCopyArea(&pixmap->drawable, &exported->drawable, sgc, 0, 0,
+                   pixmap->drawable.width, pixmap->drawable.height, 0, 0);
+        copied = soft2d_end_access(&access);
+    }
     FreeScratchGC(sgc);
+    if (!copied)
+        goto map_fail;
 
-    /* swap gbm_bo, data, etc */
+    if (!screen->ModifyPixmapHeader(pixmap, pixmap->drawable.width,
+                                    pixmap->drawable.height, 0, 0,
+                                    exported->devKind, baddr))
+        goto map_fail;
+
     soft2d_buffers_exchange(pixmap, exported);
-
-    screen->ModifyPixmapHeader(pixmap, pixmap->drawable.width,
-                               pixmap->drawable.height, 0, 0,
-                               exported->devKind, baddr);
-
-    fbDestroyPixmap(exported);
+    soft2d_destroy_pixmap(exported);
     return TRUE;
 
 map_fail:
-    fbDestroyPixmap(exported);
+    soft2d_destroy_pixmap(exported);
     return FALSE;
 }
 
@@ -205,10 +273,8 @@ soft2d_back_pixmap_from_fd(PixmapPtr pixmap, int fd,
     ScreenPtr screen = pixmap->drawable.pScreen;
     struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(screen);
     ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
-    struct soft2d_pixmap_priv * ppriv;
     struct gbm_import_fd_data import = { 0 };
     struct gbm_bo *bo;
-    void *baddr;
 
     if ((bpp != 32) ||
         !(depth == 24 || depth == 32 || depth == 30) || width == 0 || height == 0)
@@ -241,16 +307,13 @@ soft2d_back_pixmap_from_fd(PixmapPtr pixmap, int fd,
         return FALSE;
     }
 
-    ppriv = soft2dGetPixmapPriv(pixmap);
-    ppriv->bo = bo;
-    ppriv->use_modifiers = FALSE;
-
-    baddr = soft2d_pixmap_map_bo(ppriv, bo);
-    if (!baddr) {
+    if (gbm_bo_get_offset(bo, 0) ||
+        !soft2d_map_pixmap(pixmap, bo, width, height, stride, 0)) {
+        gbm_bo_destroy(bo);
         return FALSE;
     }
-
-    return screen->ModifyPixmapHeader(pixmap, width, height, 0, 0, stride, baddr);
+    soft2dGetPixmapPriv(pixmap)->use_modifiers = FALSE;
+    return TRUE;
 }
 
 static int
@@ -369,7 +432,17 @@ soft2d_pixmap_from_fds(ScreenPtr screen, CARD8 num, const int *fds,
     Bool ret = FALSE;
     int i;
 
+    if (num > GBM_MAX_PLANES)
+        return NULL;
+    if (!width || !height)
+        return NULL;
+    if (modifier == DRM_FORMAT_MOD_INVALID &&
+        (offsets[0] || strides[0] > UINT16_MAX))
+        return NULL;
+
     pixmap = fbCreatePixmap(screen, 0, 0, depth, 0);
+    if (!pixmap)
+        return NULL;
 
     if (modifier != DRM_FORMAT_MOD_INVALID) {
         struct gbm_import_fd_modifier_data import = {0};
@@ -401,34 +474,25 @@ soft2d_pixmap_from_fds(ScreenPtr screen, CARD8 num, const int *fds,
         }
 
         bo = gbm_bo_import(spriv->gbm, GBM_BO_IMPORT_FD_MODIFIER, &import, 0);
-        if (bo) {
-            struct soft2d_pixmap_priv * ppriv;
-            void *baddr;
+        if (!bo)
+            goto map_fail;
 
-            ppriv = soft2dGetPixmapPriv(pixmap);
-            ppriv->bo = bo;
-            ppriv->use_modifiers = TRUE;
-
-            baddr = soft2d_pixmap_map_bo(ppriv, bo);
-            if (!baddr)
-                goto map_fail;
-
-            screen->ModifyPixmapHeader(pixmap, width, height, 0, 0,
-                                       strides[0], baddr);
-            ret = TRUE;
+        if (!soft2d_map_pixmap(pixmap, bo, width, height, strides[0],
+                               offsets[0])) {
+            gbm_bo_destroy(bo);
+            goto map_fail;
         }
+        soft2dGetPixmapPriv(pixmap)->use_modifiers = TRUE;
+        ret = TRUE;
     } else {
         if (num == 1)
             ret = soft2d_back_pixmap_from_fd(pixmap, fds[0], width, height,
                                               strides[0], depth, bpp);
     }
 
-    if (!screen->SetSharedPixmapBacking(pixmap, (void *)(intptr_t)fds[0]))
-        ret = FALSE;
-
 map_fail:
     if (ret == FALSE) {
-        fbDestroyPixmap(pixmap);
+        screen->DestroyPixmap(pixmap);
         return NULL;
     }
 
@@ -442,7 +506,10 @@ soft2d_fds_from_pixmap(ScreenPtr screen, PixmapPtr pixmap, int *fds,
     ScrnInfoPtr scrn = xf86ScreenToScrn(screen);
     struct soft2d_pixmap_priv * ppriv;
     struct gbm_bo *bo;
-    int num = 0, i;
+    int num, i;
+#ifndef GBM_BO_FD_FOR_PLANE
+    int32_t first_handle;
+#endif
 
     if (!soft2d_pixmap_make_exportable(pixmap, TRUE))
         return 0;
@@ -460,13 +527,51 @@ soft2d_fds_from_pixmap(ScreenPtr screen, PixmapPtr pixmap, int *fds,
     }
 
     num = gbm_bo_get_plane_count(bo);
+    if (num < 1 || num > GBM_MAX_PLANES)
+        return 0;
+
+#ifndef GBM_BO_FD_FOR_PLANE
+    first_handle = gbm_bo_get_handle_for_plane(bo, 0).s32;
+#endif
     for (i = 0; i < num; i++) {
-        fds[i] = gbm_bo_get_fd(bo);
+        if (ppriv->read_only) {
+            fds[i] = fcntl(ppriv->dma_buf_fd, F_DUPFD_CLOEXEC, 0);
+        } else {
+#ifdef GBM_BO_FD_FOR_PLANE
+            fds[i] = gbm_bo_get_fd_for_plane(bo, i);
+#else
+            /* The primary FD can describe other planes that share its handle. */
+            if (i > 0) {
+                int32_t handle = gbm_bo_get_handle_for_plane(bo, i).s32;
+
+                if (first_handle == -1 || handle != first_handle)
+                    goto fail;
+            }
+            fds[i] = gbm_bo_get_fd(bo);
+#endif
+        }
+        if (fds[i] < 0)
+            goto fail;
+
         strides[i] = gbm_bo_get_stride_for_plane(bo, i);
         offsets[i] = gbm_bo_get_offset(bo, i);
     }
     *modifier = gbm_bo_get_modifier(bo);
     return num;
+
+fail:
+    while (i > 0)
+        close(fds[--i]);
+    return 0;
+}
+
+static inline int
+soft2d_export_fd(const struct soft2d_pixmap_priv *priv)
+{
+    if (priv->read_only)
+        return fcntl(priv->dma_buf_fd, F_DUPFD_CLOEXEC, 0);
+    else
+        return gbm_bo_get_fd(priv->bo);
 }
 
 int
@@ -476,6 +581,8 @@ soft2d_shareable_fd_from_pixmap(ScreenPtr screen, PixmapPtr pixmap,
     unsigned ohint = pixmap->usage_hint;
     struct soft2d_pixmap_priv * ppriv;
     struct gbm_bo *bo;
+    uint32_t pitch;
+    size_t buffer_size;
     int fd = -1;
 
     ppriv = soft2dGetPixmapPriv(pixmap);
@@ -491,9 +598,27 @@ soft2d_shareable_fd_from_pixmap(ScreenPtr screen, PixmapPtr pixmap,
     if (!bo)
         goto out;
 
-    fd = gbm_bo_get_fd(bo);
-    *stride = gbm_bo_get_stride(bo);
-    *size = *stride * gbm_bo_get_height(bo);
+    if (gbm_bo_get_plane_count(bo) != 1)
+        goto out;
+
+    if (gbm_bo_get_offset(bo, 0))
+        goto out;
+
+    pitch = gbm_bo_get_stride(bo);
+    if (!pitch || pitch > UINT16_MAX)
+        goto out;
+
+    buffer_size = ppriv->bo_map_size;
+    if (buffer_size > UINT32_MAX ||
+        buffer_size < (uint64_t) pitch * gbm_bo_get_height(bo))
+        goto out;
+
+    fd = soft2d_export_fd(ppriv);
+    if (fd < 0)
+        goto out;
+
+    *stride = pitch;
+    *size = buffer_size;
 
 out:
     pixmap->usage_hint = ohint;
@@ -559,11 +684,8 @@ soft2d_destroy_pixmap(PixmapPtr pixmap)
     if (pixmap->refcnt == 1) {
         struct soft2d_pixmap_priv * ppriv = soft2dGetPixmapPriv(pixmap);
 
-        if (ppriv && ppriv->bo) {
-            if (ppriv->bo_map)
-                munmap(ppriv->bo_map, ppriv->bo_map_size);
-            gbm_bo_destroy(ppriv->bo);
-        }
+        if (ppriv)
+            soft2d_release_backing(ppriv);
     }
 
     fbDestroyPixmap(pixmap);
@@ -634,10 +756,7 @@ soft2d_buffers_exchange(PixmapPtr front, PixmapPtr back)
     fpriv = soft2dGetPixmapPriv(front);
     bpriv = soft2dGetPixmapPriv(back);
 
-    XORG_EXCHANGE(fpriv->use_modifiers, bpriv->use_modifiers)
-    XORG_EXCHANGE(fpriv->bo,            bpriv->bo)
-    XORG_EXCHANGE(fpriv->bo_map,        bpriv->bo_map)
-    XORG_EXCHANGE(fpriv->bo_map_size,   bpriv->bo_map_size)
+    XORG_EXCHANGE(*fpriv, *bpriv)
 }
 
 static Bool
@@ -696,7 +815,7 @@ soft2d_init(ScreenPtr screen, struct gbm_device *gbm, int fd)
     spriv->saved_CloseScreen = screen->CloseScreen;
     screen->CloseScreen = soft2d_close_screen;
 
-    if (!soft2d_sync_init(screen, spriv)) {
+    if (!soft2d_sync_init(screen)) {
         xf86DrvMsg(scrn->scrnIndex, X_ERROR, "soft2d: SYNC initialization failed\n");
         return FALSE;
     }

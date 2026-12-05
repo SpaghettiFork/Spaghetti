@@ -511,6 +511,9 @@ CompositeTriFan(CARD8 op,
 Bool
  AnimCurInit(ScreenPtr pScreen);
 
+void
+AnimCurDeviceCleanup(DeviceIntPtr pDev);
+
 int
 AnimCursorCreate(CursorPtr *cursors, CARD32 *deltas, int ncursor,
                  CursorPtr *ppCursor, ClientPtr client, XID cid);

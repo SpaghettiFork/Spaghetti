@@ -55,7 +55,11 @@ struct soft2d_pixmap_priv {
     struct gbm_bo *bo;
     size_t bo_map_size;
     void *bo_map;
+    dev_t dma_buf_dev;
+    ino_t dma_buf_ino;
+    int dma_buf_fd;
     Bool use_modifiers;
+    Bool read_only;
 };
 
 struct soft2d_screen_priv {
@@ -71,7 +75,15 @@ struct soft2d_screen_priv {
     CloseScreenProcPtr   saved_CloseScreen;
     CloseScreenProcPtr   saved_GCCloseScreen;
     GetImageProcPtr      saved_GetImage;
+    GetSpansProcPtr      saved_GetSpans;
+    CopyWindowProcPtr    saved_CopyWindow;
+    ChangeWindowAttributesProcPtr saved_ChangeWindowAttributes;
     CompositeProcPtr     saved_Composite;
+    CompositeRectsProcPtr saved_CompositeRects;
+    GlyphsProcPtr        saved_Glyphs;
+    TrapezoidsProcPtr    saved_Trapezoids;
+    TrianglesProcPtr     saved_Triangles;
+    AddTrapsProcPtr      saved_AddTraps;
 #ifdef XSYNC
     SyncScreenFuncsRec   saved_sync_funcs;
 #endif
@@ -85,8 +97,36 @@ extern DevPrivateKeyRec soft2d_screen_private_key;
 #define soft2dGetScreenPriv(s) \
     ((struct soft2d_screen_priv *)dixLookupPrivate(&(s)->devPrivates, &soft2d_screen_private_key))
 
+enum soft2d_access_mode {
+    SOFT2D_READ = 1 << 0,
+    SOFT2D_WRITE = 1 << 1,
+    SOFT2D_READ_WRITE = SOFT2D_READ | SOFT2D_WRITE,
+};
+
+struct soft2d_access_buffer {
+    struct soft2d_pixmap_priv *priv;
+    enum soft2d_access_mode mode;
+    Bool started;
+};
+
+#define SOFT2D_MAX_ACCESS_BUFFERS 6
+
+struct soft2d_access {
+    struct soft2d_access *previous;
+    unsigned count;
+    Bool write_denied;
+    struct soft2d_access_buffer buffers[SOFT2D_MAX_ACCESS_BUFFERS];
+};
+
 void
-soft2d_wait_on_pixmap(PixmapPtr pixmap);
+soft2d_add_access(struct soft2d_access *access, DrawablePtr drawable,
+                  enum soft2d_access_mode mode);
+
+Bool
+soft2d_begin_access(struct soft2d_access *access);
+
+Bool
+soft2d_end_access(struct soft2d_access *access);
 
 Bool
 soft2d_init_gc(ScreenPtr screen);
@@ -95,7 +135,7 @@ Bool
 soft2d_screen_init(ScreenPtr screen);
 
 Bool
-soft2d_sync_init(ScreenPtr screen, struct soft2d_screen_priv *spriv);
+soft2d_sync_init(ScreenPtr screen);
 
 Bool
 soft2d_destroy_pixmap(PixmapPtr pixmap);

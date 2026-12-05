@@ -114,6 +114,7 @@ Equipment Corporation.
 #include "inpututils.h"
 #include "scrnintstr.h"
 #include "cursorstr.h"
+#include "picturestr.h"
 
 #include "dixstruct.h"
 #ifdef PANORAMIX
@@ -3370,6 +3371,7 @@ InitializeSprite(DeviceIntPtr pDev, WindowPtr pWin)
 
     }
     else {
+        AnimCurDeviceCleanup(pDev);
         pCursor = NullCursor;
         pSprite->spriteTrace = NULL;
         pSprite->spriteTraceSize = 0;
@@ -3412,6 +3414,7 @@ InitializeSprite(DeviceIntPtr pDev, WindowPtr pWin)
 
 void FreeSprite(DeviceIntPtr dev)
 {
+    AnimCurDeviceCleanup(dev);
     if (DevHasCursor(dev) && dev->spriteInfo->sprite) {
         if (dev->spriteInfo->sprite->current)
             FreeCursor(dev->spriteInfo->sprite->current, None);

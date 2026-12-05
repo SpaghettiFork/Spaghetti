@@ -152,6 +152,7 @@ PixmapPtr PixmapShareToSecondary(PixmapPtr pixmap, ScreenPtr secondary)
     ret = secondary->SetSharedPixmapBacking(spix, handle);
     if (ret == FALSE) {
         secondary->DestroyPixmap(spix);
+        primary->DestroyPixmap(pixmap);
         return NULL;
     }
 

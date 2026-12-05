@@ -35,6 +35,8 @@
  * Silicon Graphics, Inc.
  */
 
+#include "list.h"
+
 struct __GLXcontext {
     void (*destroy) (__GLXcontext * context);
     int (*makeCurrent) (__GLXcontext * context);
@@ -48,10 +50,7 @@ struct __GLXcontext {
     int (*releaseTexImage) (__GLXcontext * baseContext,
                             int buffer, __GLXdrawable * pixmap);
 
-    /*
-     ** list of context structs
-     */
-    __GLXcontext *next;
+    struct xorg_list link;
 
     /*
      ** config struct for this context
@@ -92,7 +91,7 @@ struct __GLXcontext {
     /*
      ** Current rendering mode for this context.
      */
-    GLenum renderMode;
+    GLshort renderMode;
 
     /**
      * Reset notification strategy used when a GPU reset occurs.
@@ -124,8 +123,8 @@ struct __GLXcontext {
     GLint largeCmdBytesTotal;   /* total bytes expected         */
     GLint largeCmdRequestsSoFar;        /* requests received so far     */
     GLint largeCmdRequestsTotal;        /* total requests expected      */
-    GLbyte *largeCmdBuf;
     GLint largeCmdBufSize;
+    GLbyte *largeCmdBuf;
 
     /*
      ** The drawable private this context is bound to

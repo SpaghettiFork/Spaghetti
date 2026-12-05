@@ -91,12 +91,14 @@ present_vblank_init(present_vblank_ptr vblank,
     present_screen_priv_ptr     screen_priv = present_screen_priv(screen);
     PresentFlipReason           reason = PRESENT_FLIP_REASON_UNKNOWN;
 
-    if (target_crtc) {
-        screen_priv = present_screen_priv(target_crtc->pScreen);
-    }
-
-    xorg_list_append(&vblank->window_list, &window_priv->vblank);
+#ifdef DRI3
+    vblank->efd = -1;
+#endif
+    xorg_list_init(&vblank->window_list);
     xorg_list_init(&vblank->event_queue);
+    if (!window_priv)
+        goto no_mem;
+    xorg_list_append(&vblank->window_list, &window_priv->vblank);
 
     vblank->screen = screen;
     vblank->window = window;
@@ -158,8 +160,6 @@ present_vblank_init(present_vblank_ptr vblank,
     }
 
 #ifdef DRI3
-    vblank->efd = -1;
-
     if (acquire_syncobj) {
         vblank->acquire_syncobj = acquire_syncobj;
         ++acquire_syncobj->refcount;

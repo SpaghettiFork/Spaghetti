@@ -72,12 +72,9 @@ present_check_flip(RRCrtcPtr            crtc,
     WindowPtr                   root = screen->root;
     present_screen_priv_ptr     screen_priv = present_screen_priv(screen);
 
-    if (crtc) {
-        if (!(screen_priv = present_screen_priv(crtc->pScreen)))
-            return FALSE;
-    } else {
+    /* The window screen owns the scanout pixmap and handles unflips. */
+    if (!crtc || crtc->pScreen != screen)
         return FALSE;
-    }
 
     /* Make sure the window hasn't been redirected with Composite */
     window_pixmap = screen->GetWindowPixmap(window);
@@ -208,8 +205,7 @@ present_re_execute(present_vblank_ptr vblank)
 {
     uint64_t            ust = 0, crtc_msc = 0;
 
-    if (vblank->crtc)
-        (void) present_get_ust_msc(vblank->screen, vblank->crtc, &ust, &crtc_msc);
+    (void) present_get_ust_msc(vblank->screen, vblank->crtc, &ust, &crtc_msc);
 
     present_execute(vblank, ust, crtc_msc);
 }
@@ -220,7 +216,7 @@ present_flip_try_ready(ScreenPtr screen)
     present_vblank_ptr  vblank;
 
     xorg_list_for_each_entry(vblank, &present_flip_queue, event_queue) {
-        if (vblank->queued) {
+        if (vblank->screen == screen && vblank->queued) {
             present_re_execute(vblank);
             return;
         }
@@ -515,9 +511,7 @@ present_execute(present_vblank_ptr vblank, uint64_t ust, uint64_t crtc_msc)
     WindowPtr window = vblank->window;
     PixmapPtr pixmap = vblank->pixmap;
     ScreenPtr screen = window->drawable.pScreen;
-    ScreenPtr crtc_screen = (vblank->crtc) ? vblank->crtc->pScreen : screen;
-    present_screen_priv_ptr screen_priv = (crtc_screen == screen) 
-        ? present_screen_priv(screen) : present_screen_priv(crtc_screen);
+    present_screen_priv_ptr screen_priv = present_screen_priv(screen);
 
     if (present_execute_wait(vblank, crtc_msc))
         return;
@@ -626,7 +620,7 @@ present_execute(present_vblank_ptr vblank, uint64_t ust, uint64_t crtc_msc)
          * If the fake flip attempt fails, then fall back to just enqueuing a
          * vblank event targeting the next MSC.
          */
-        if (!vblank->queued &&
+        if (vblank->pixmap && !vblank->queued &&
             vblank->reason >= PRESENT_FLIP_REASON_DRIVER_TEARFREE) {
             uint64_t completion_msc = crtc_msc + 1;
 
@@ -712,8 +706,8 @@ present_scmd_replace_queued(present_vblank_ptr vblank)
             continue;
 
         /* Too late to abort now if TearFree execution already happened */
-        if (vblank->reason >= PRESENT_FLIP_REASON_DRIVER_TEARFREE &&
-            vblank->exec_msc == vblank->target_msc)
+        if (vbl->reason >= PRESENT_FLIP_REASON_DRIVER_TEARFREE &&
+            vbl->exec_msc == vbl->target_msc)
             continue;
 
         if (vbl == vblank)
@@ -866,8 +860,6 @@ present_scmd_pixmap(WindowPtr window,
 static void
 present_scmd_abort_vblank(present_vblank_ptr vblank)
 {
-    present_vblank_ptr  queued;
-
     if (vblank->crtc == NULL)
         present_fake_abort_vblank(vblank->screen, vblank->event_id, vblank->target_msc);
     else
@@ -877,21 +869,8 @@ present_scmd_abort_vblank(present_vblank_ptr vblank)
         (*screen_priv->info->abort_vblank) (vblank->crtc, vblank->event_id, vblank->target_msc);
     }
 
-    xorg_list_for_each_entry(queued, &present_exec_queue, event_queue) {
-        int64_t match = vblank->event_id - queued->event_id;
-        if (match == 0) {
-            xorg_list_del(&queued->event_queue);
-            queued->queued = FALSE;
-            return;
-        }
-    }
-    xorg_list_for_each_entry(queued, &present_flip_queue, event_queue) {
-        if (queued->event_id == vblank->event_id) {
-            xorg_list_del(&queued->event_queue);
-            queued->queued = FALSE;
-            return;
-        }
-    }
+    xorg_list_del(&vblank->event_queue);
+    vblank->queued = FALSE;
 }
 
 static void

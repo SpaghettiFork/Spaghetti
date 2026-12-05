@@ -102,7 +102,6 @@ typedef struct {
     Pixel blackPixel;
     Pixel whitePixel;
     unsigned int lineBias;
-    CloseScreenProcPtr closeScreen;
 
 #ifdef HAVE_MMAP
     int mmap_fd;
@@ -179,6 +178,11 @@ vfbInitializeScreenInfo(vfbScreenInfoPtr screen)
         vfbSetCrtcInfo(screen, VFB_DEFAULT_NUM_CRTCS, screen->width,
                        screen->height);
     }
+    else if (screen != &defaultScreenInfo) {
+        screen->crtcs = XNFcallocarray(screen->numCrtcs, sizeof(*screen->crtcs));
+        memcpy(screen->crtcs, defaultScreenInfo.crtcs,
+               screen->numCrtcs * sizeof(*screen->crtcs));
+    }
 
     return screen;
 }
@@ -249,9 +253,16 @@ ddxGiveUp(enum ExitCode error)
     int i;
 
     /* clean up the framebuffers */
-    for (i = 0; i < vfbNumScreens; i++) {
+    for (i = 0; i < vfbNumScreens; i++)
         freeScreenInfo(&vfbScreens[i]);
+
+    if (vfbScreens != &defaultScreenInfo) {
+        free(vfbScreens);
+        free(defaultScreenInfo.crtcs);
     }
+    vfbScreens = NULL;
+    vfbNumScreens = 0;
+    defaultScreenInfo.crtcs = NULL;
 }
 
 #ifdef __APPLE__
@@ -828,23 +839,6 @@ static miPointerScreenFuncRec vfbPointerCursorFuncs = {
 };
 
 static Bool
-vfbCloseScreen(ScreenPtr pScreen)
-{
-    vfbScreenInfoPtr pvfb = &vfbScreens[pScreen->myNum];
-
-    pScreen->CloseScreen = pvfb->closeScreen;
-
-    /*
-     * fb overwrites miCloseScreen, so do this here
-     */
-    if (pScreen->devPrivate)
-        (*pScreen->DestroyPixmap) (pScreen->devPrivate);
-    pScreen->devPrivate = NULL;
-
-    return pScreen->CloseScreen(pScreen);
-}
-
-static Bool
 vfbRROutputValidateMode(ScreenPtr           pScreen,
                         RROutputPtr         output,
                         RRModePtr           mode)
@@ -1091,9 +1085,6 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
     ret = fbCreateDefColormap(pScreen);
 
     miSetZeroLineBias(pScreen, pvfb->lineBias);
-
-    pvfb->closeScreen = pScreen->CloseScreen;
-    pScreen->CloseScreen = vfbCloseScreen;
 
     return ret;
 

@@ -21,9 +21,9 @@
  * IN THE SOFTWARE.
  */
 
-#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <limits.h>
 #include <xcb/sync.h>
 
@@ -40,7 +40,7 @@ static const int64_t some_values[] = {
 static int64_t
 pack_sync_value(xcb_sync_int64_t val)
 {
-    return ((int64_t)val.hi << 32) | val.lo;
+    return (int64_t) val.hi * (INT64_C(1) << 32) + val.lo;
 }
 
 static int64_t
@@ -183,8 +183,7 @@ test_change_counter_overflow(xcb_connection_t *c)
         int64_t b = overflow_args[i].b;
         xcb_sync_query_counter_reply_t *reply =
             xcb_sync_query_counter_reply(c, queries[i], NULL);
-        int64_t value = (((int64_t)reply->counter_value.hi << 32) |
-                         reply->counter_value.lo);
+        int64_t value = pack_sync_value(reply->counter_value);
         int64_t expected_value = a;
 
         /* The change_counter should have thrown BadValue */
@@ -285,6 +284,216 @@ test_change_alarm_delta(xcb_connection_t *c)
     }
 }
 
+static void
+test_comparison_alarm_rearm(xcb_connection_t *c)
+{
+    static const struct {
+        int64_t start, threshold, delta, end, next;
+        uint32_t type;
+        uint8_t state;
+    } cases[] = {
+        { INT64_MIN, INT64_MIN + 1, INT64_MAX, 10, INT64_MAX,
+          XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON, XCB_SYNC_ALARMSTATE_ACTIVE },
+        { INT64_MAX, INT64_MAX - 1, INT64_MIN, -1, -2,
+          XCB_SYNC_TESTTYPE_NEGATIVE_COMPARISON, XCB_SYNC_ALARMSTATE_ACTIVE },
+        { 0, 1, 1, INT64_MAX, 1,
+          XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON, XCB_SYNC_ALARMSTATE_INACTIVE },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(cases); i++) {
+        xcb_sync_counter_t counter = xcb_generate_id(c);
+        xcb_sync_alarm_t alarm = xcb_generate_id(c);
+        xcb_sync_int64_t threshold = sync_value(cases[i].threshold);
+        xcb_sync_int64_t delta = sync_value(cases[i].delta);
+        uint32_t mask = XCB_SYNC_CA_COUNTER | XCB_SYNC_CA_VALUE |
+                        XCB_SYNC_CA_TEST_TYPE | XCB_SYNC_CA_DELTA;
+        uint32_t values[] = { counter, threshold.hi, threshold.lo,
+                              cases[i].type, delta.hi, delta.lo };
+
+        xcb_sync_create_counter(c, counter, sync_value(cases[i].start));
+        xcb_sync_create_alarm(c, alarm, mask, values);
+        xcb_sync_set_counter(c, counter, sync_value(cases[i].end));
+
+        xcb_sync_query_alarm_reply_t *reply =
+            xcb_sync_query_alarm_reply(c, xcb_sync_query_alarm(c, alarm), NULL);
+        if (!reply || reply->state != cases[i].state ||
+            pack_sync_value(reply->trigger.wait_value) != cases[i].next) {
+            fprintf(stderr, "Unexpected comparison alarm rearm in case %d\n", i);
+            exit(1);
+        }
+
+        free(reply);
+        xcb_sync_destroy_alarm(c, alarm);
+        xcb_sync_destroy_counter(c, counter);
+    }
+}
+
+static void
+test_change_alarm_rejected(xcb_connection_t *c)
+{
+    xcb_sync_alarm_t alarm = xcb_generate_id(c);
+    uint32_t mask = XCB_SYNC_CA_VALUE | XCB_SYNC_CA_TEST_TYPE |
+                    XCB_SYNC_CA_DELTA | XCB_SYNC_CA_EVENTS;
+    uint32_t values[] = { 0, 5, UINT32_MAX, 0, 2, 0 };
+
+    xcb_sync_create_alarm(c, alarm, 0, NULL);
+    xcb_generic_error_t *error =
+        xcb_request_check(c, xcb_sync_change_alarm_checked(c, alarm, mask, values));
+    if (!error || error->error_code != XCB_VALUE) {
+        fprintf(stderr, "Invalid alarm test type did not return BadValue\n");
+        exit(1);
+    }
+    free(error);
+
+    xcb_sync_query_alarm_reply_t *reply =
+        xcb_sync_query_alarm_reply(c, xcb_sync_query_alarm(c, alarm), NULL);
+    if (!reply || pack_sync_value(reply->trigger.wait_value) != 0 ||
+        reply->trigger.test_type != XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON ||
+        pack_sync_value(reply->delta) != 1 || !reply->events) {
+        fprintf(stderr, "Rejected request changed alarm attributes\n");
+        exit(1);
+    }
+    free(reply);
+    xcb_sync_destroy_alarm(c, alarm);
+}
+
+static xcb_sync_counter_t
+find_system_counter(xcb_connection_t *c, const char *counter_name)
+{
+    const size_t name_length = strlen(counter_name);
+    const size_t wire_alignment = 4;
+    xcb_sync_counter_t counter = XCB_NONE;
+    xcb_sync_list_system_counters_reply_t *reply =
+        xcb_sync_list_system_counters_reply(c, xcb_sync_list_system_counters(c),
+                                            NULL);
+    if (!reply) {
+        fprintf(stderr, "Could not list system counters\n");
+        exit(1);
+    }
+
+    xcb_sync_systemcounter_iterator_t it =
+        xcb_sync_list_system_counters_counters_iterator(reply);
+    const xcb_sync_systemcounter_t *entry = it.data;
+
+    for (int i = 0; i < it.rem; i++) {
+        /* The wire name starts just after name_len, inside the C padding. */
+        const char *name = (const char *) (&entry->name_len + 1);
+        size_t length = name - (const char *) entry + entry->name_len;
+
+        if (entry->name_len == name_length &&
+            memcmp(name, counter_name, name_length) == 0) {
+            counter = entry->counter;
+            break;
+        }
+        length = (length + wire_alignment - 1) & ~(wire_alignment - 1);
+        entry = (const xcb_sync_systemcounter_t *) ((const char *) entry + length);
+    }
+    free(reply);
+    if (counter == XCB_NONE) {
+        fprintf(stderr, "Could not find %s\n", counter_name);
+        exit(1);
+    }
+
+    return counter;
+}
+
+static void
+test_servertime_alarm_rearm(xcb_connection_t *c, uint8_t first_event)
+{
+    static const char counter_name[] = "SERVERTIME";
+    const uint32_t period_ms = 50;
+    xcb_sync_counter_t counter = find_system_counter(c, counter_name);
+    xcb_sync_alarm_t alarm = xcb_generate_id(c);
+
+    uint32_t mask = XCB_SYNC_CA_COUNTER | XCB_SYNC_CA_VALUE_TYPE |
+                    XCB_SYNC_CA_DELTA;
+    uint32_t values[] = { counter, XCB_SYNC_VALUETYPE_RELATIVE, 0, period_ms };
+    xcb_generic_error_t *error =
+        xcb_request_check(c, xcb_sync_create_alarm_checked(c, alarm, mask, values));
+    if (error) {
+        fprintf(stderr, "Could not create %s alarm\n", counter_name);
+        exit(1);
+    }
+
+    /* A relative threshold of zero fires immediately. The next event
+     * requires a system-counter wakeup at the rearmed threshold.
+     */
+    int count = 0;
+    int64_t first_value = 0;
+    while (count < 2) {
+        xcb_generic_event_t *event = xcb_wait_for_event(c);
+        if (!event) {
+            fprintf(stderr, "Connection closed while waiting for alarm\n");
+            exit(1);
+        }
+
+        if (event->response_type == first_event + XCB_SYNC_ALARM_NOTIFY) {
+            xcb_sync_alarm_notify_event_t *notify =
+                (xcb_sync_alarm_notify_event_t *) event;
+
+            if (notify->alarm == alarm) {
+                int64_t value = pack_sync_value(notify->alarm_value);
+
+                if (count == 0)
+                    first_value = value;
+                else if (value != first_value + period_ms) {
+                    fprintf(stderr, "Unexpected rearmed %s threshold\n", counter_name);
+                    exit(1);
+                }
+
+                count++;
+            }
+        }
+        free(event);
+    }
+    xcb_sync_destroy_alarm(c, alarm);
+}
+
+static void
+test_servertime_await(xcb_connection_t *c)
+{
+    const int64_t sooner_ms = 25;
+    const int64_t later_ms = 50;
+    xcb_sync_counter_t counter = find_system_counter(c, "SERVERTIME");
+    xcb_sync_waitcondition_t conditions[] = {
+        {
+            .trigger = {
+                .counter = counter,
+                .wait_type = XCB_SYNC_VALUETYPE_RELATIVE,
+                .wait_value = sync_value(later_ms),
+                .test_type = XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON,
+            },
+            .event_threshold = sync_value(INT64_MAX),
+        },
+        {
+            .trigger = {
+                .counter = counter,
+                .wait_type = UINT32_MAX,
+                .wait_value = sync_value(sooner_ms),
+                .test_type = XCB_SYNC_TESTTYPE_POSITIVE_COMPARISON,
+            },
+            .event_threshold = sync_value(INT64_MAX),
+        },
+    };
+
+    xcb_generic_error_t *error = xcb_request_check(c,
+        xcb_sync_await_checked(c, ARRAY_SIZE(conditions), conditions));
+    if (!error || error->error_code != XCB_VALUE) {
+        fprintf(stderr, "Invalid system counter Await did not return BadValue\n");
+        exit(1);
+    }
+    free(error);
+
+    /* A fresh Await must wake up after the partial registration is undone. */
+    conditions[1].trigger.wait_type = XCB_SYNC_VALUETYPE_RELATIVE;
+    error = xcb_request_check(c,
+        xcb_sync_await_checked(c, ARRAY_SIZE(conditions), conditions));
+    if (error || xcb_connection_has_error(c)) {
+        fprintf(stderr, "Await on repeated SERVERTIME conditions failed\n");
+        exit(1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     int screen;
@@ -302,6 +511,10 @@ int main(int argc, char **argv)
     test_change_counter_overflow(c);
     test_change_alarm_value(c);
     test_change_alarm_delta(c);
+    test_comparison_alarm_rearm(c);
+    test_change_alarm_rejected(c);
+    test_servertime_alarm_rearm(c, ext->first_event);
+    test_servertime_await(c);
 
     xcb_disconnect(c);
     exit(0);

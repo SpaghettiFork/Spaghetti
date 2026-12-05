@@ -61,9 +61,10 @@ present_get_crtc(WindowPtr window)
 }
 
 /*
- * Copies the update region from a pixmap to the target drawable
+ * Copies the update region from a pixmap to the target drawable.
+ * The scratch GC takes ownership of the update region on success.
  */
-void
+Bool
 present_copy_region(DrawablePtr drawable,
                     PixmapPtr pixmap,
                     RegionPtr update,
@@ -74,6 +75,8 @@ present_copy_region(DrawablePtr drawable,
     GCPtr       gc;
 
     gc = GetScratchGC(drawable->depth, screen);
+    if (!gc)
+        return FALSE;
     if (update) {
         ChangeGCVal     changes[2];
 
@@ -94,6 +97,7 @@ present_copy_region(DrawablePtr drawable,
     if (update)
         (*gc->funcs->ChangeClip)(gc, CT_NONE, NULL, 0);
     FreeScratchGC(gc);
+    return TRUE;
 }
 
 void

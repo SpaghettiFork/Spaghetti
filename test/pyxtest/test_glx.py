@@ -7,7 +7,7 @@ import time
 
 import pytest
 from proto import glx
-from xclient import Extension, X11Error, X11Reply
+from xclient import BadMatch, Extension, X11Error, X11Reply
 
 # The initial context tag array size in GlxAllocContextTag is 16.
 INITIAL_TAG_SLOTS = 16
@@ -359,3 +359,53 @@ class TestGlxMakeCurrent:
             "Server crashed - use-after-free in CommonMakeCurrent "
             "due to GlxAllocContextTag realloc (ZDI-CAN-30561)"
         )
+
+
+def test_make_current_keeps_previous_binding_on_error(glx_xclient):
+    xclient, opcode = glx_xclient
+    context = xclient.alloc_id()
+
+    xclient.send_request(
+        glx.CreateContextRequest(
+            opcode=opcode,
+            context_id=context,
+            visual=xclient.root_visual,
+        )
+    )
+    # A direct context can be current without a drawable.
+    xclient.send_request(
+        glx.MakeCurrentRequest(
+            opcode=opcode,
+            drawable=0,
+            context_id=context,
+        )
+    )
+    reply = xclient.recv_response()
+    assert isinstance(reply, X11Reply), reply
+    (tag,) = struct.unpack_from("<I", reply.data, 8)
+    assert tag != 0
+
+    xclient.send_request(
+        glx.MakeContextCurrentRequest(
+            opcode=opcode,
+            old_context_tag=tag,
+            drawable=xclient.root_window,
+            readdrawable=0,
+            context=context,
+        )
+    )
+    error = xclient.recv_response()
+    assert isinstance(error, X11Error), error
+    assert error.error_code == BadMatch
+
+    xclient.send_request(
+        glx.MakeCurrentRequest(
+            opcode=opcode,
+            drawable=0,
+            context_id=0,
+            old_context_tag=tag,
+        )
+    )
+    reply = xclient.recv_response()
+    assert isinstance(reply, X11Reply), reply
+    assert struct.unpack_from("<I", reply.data, 8) == (0,)

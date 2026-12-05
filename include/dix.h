@@ -169,6 +169,8 @@ typedef struct _TimeStamp {
     CARD32 milliseconds;
 } TimeStamp;
 
+extern int dixGetImageReplyLength(int stride, int height, int planes);
+
 /* dispatch.c */
 extern _X_EXPORT ClientPtr GetCurrentClient(void);
 

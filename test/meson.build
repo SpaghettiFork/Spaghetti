@@ -11,6 +11,17 @@ xcb_dri3_dep = dependency('xcb-dri3', required: false)
 xcb_sync_dep = dependency('xcb-sync', required: false)
 xcb_shm_dep = dependency('xcb-shm', required: false)
 
+if xcb_dep.found() and get_option('xvfb') and host_machine.system() != 'windows'
+    scheduler_bench = executable('scheduler-bench', 'scheduler-bench.c',
+                                 dependencies: [xcb_dep, dependency('threads')])
+    foreach workload : ['idle', 'loaded', 'bursty']
+        benchmark('scheduler-' + workload, simple_xinit,
+                  args: [scheduler_bench.full_path(), workload, '--',
+                         xvfb_server.full_path(), '-noreset'],
+                  depends: [scheduler_bench, xvfb_server])
+    endforeach
+endif
+
 if xcb_dep.found()
     pattern_putimage = executable('pattern-putimage', 'pattern-putimage.c',
                                   dependencies: [xcb_dep])

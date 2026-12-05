@@ -202,12 +202,18 @@ PictureFindFilter(ScreenPtr pScreen, char *name, int len)
 
     if (id < 0)
         return 0;
-    /* Check for an alias, allow them to recurse */
-    for (i = 0; i < ps->nfilterAliases; i++)
-        if (ps->filterAliases[i].alias_id == id) {
-            id = ps->filterAliases[i].filter_id;
-            i = 0;
-        }
+    for (int redirects = 0; ; redirects++) {
+        for (i = 0; i < ps->nfilterAliases; i++)
+            if (ps->filterAliases[i].alias_id == id)
+                break;
+        if (i == ps->nfilterAliases)
+            break;
+
+        /* More redirects than aliases means the chain contains a cycle. */
+        if (redirects == ps->nfilterAliases)
+            return NULL;
+        id = ps->filterAliases[i].filter_id;
+    }
     /* find the filter */
     for (i = 0; i < ps->nfilters; i++)
         if (ps->filters[i].id == id)
@@ -244,9 +250,10 @@ convolutionFilterValidateParams(ScreenPtr pScreen,
 Bool
 PictureSetDefaultFilters(ScreenPtr pScreen)
 {
-    if (!filterNames)
-        if (!PictureSetDefaultIds())
-            return FALSE;
+    if (!filterNames && !PictureSetDefaultIds()) {
+        PictureFreeFilterIds();
+        return FALSE;
+    }
     if (PictureAddFilter(pScreen, FilterNearest, 0, 1, 1) < 0)
         return FALSE;
     if (PictureAddFilter(pScreen, FilterBilinear, 0, 2, 2) < 0)

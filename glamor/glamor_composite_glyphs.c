@@ -369,6 +369,66 @@ glamor_atlas_for_glyph(glamor_screen_private *glamor_priv, DrawablePtr drawable)
         return glamor_priv->glyph_atlas_a;
 }
 
+static inline Bool
+glamor_glyph_clipped(const BoxRec *clip, DrawablePtr dst, DrawablePtr glyph_draw,
+                     const xGlyphInfo *info, int x, int y)
+{
+    int width = glyph_draw->width;
+    int height = glyph_draw->height;
+
+    if (!clip)
+        return FALSE;
+
+    /* Run offsets can accumulate past the range of the short vertices. */
+    if (x < MINSHORT + info->x || x > MAXSHORT + info->x - width ||
+        y < MINSHORT + info->y || y > MAXSHORT + info->y - height)
+        return FALSE;
+
+    int left = x - info->x + dst->x;
+    int top = y - info->y + dst->y;
+
+    return left + width <= clip->x1 || left >= clip->x2 ||
+           top + height <= clip->y1 || top >= clip->y2;
+}
+
+static inline GLshort *
+glamor_glyph_write_vertices(glamor_screen_private *glamor_priv, GLshort *v,
+                            int x, int y, int width, int height,
+                            const struct glamor_glyph_private *glyph)
+{
+    if (_X_LIKELY(glamor_glsl_has_ints(glamor_priv))) {
+        v[0] = x;
+        v[1] = y;
+        v[2] = width;
+        v[3] = height;
+        v[4] = glyph->x;
+        v[5] = glyph->y;
+        return v + 6;
+    } else {
+        v[0] = x;
+        v[1] = y;
+        v[2] = glyph->x;
+        v[3] = glyph->y;
+
+        v[4] = x + width;
+        v[5] = y;
+        v[6] = glyph->x + width;
+        v[7] = glyph->y;
+
+        v[8] = x + width;
+        v[9] = y + height;
+        v[10] = glyph->x + width;
+        v[11] = glyph->y + height;
+
+        v[12] = x;
+        v[13] = y + height;
+        v[14] = glyph->x;
+        v[15] = glyph->y + height;
+
+        return v + 16;
+    }
+}
+
 void
 glamor_composite_glyphs(CARD8 op,
                         PicturePtr src,
@@ -392,6 +452,11 @@ glamor_composite_glyphs(CARD8 op,
     int glyph_max_dim = glamor_priv->glyph_max_dim;
     int nglyph = 0;
     int screen_num = screen->myNum;
+    RegionPtr clip = dst->alphaMap ? NULL : dst->pCompositeClip;
+    const BoxRec *clip_extents = clip ? RegionExtents(clip) : NULL;
+
+    if (clip && RegionNil(clip))
+        return;
 
     for (n = 0; n < nlist; n++)
         nglyph += list[n].len;
@@ -430,7 +495,8 @@ glamor_composite_glyphs(CARD8 op,
                                      0, 0,
                                      x - glyph->info.x, y - glyph->info.y,
                                      glyph_draw->width, glyph_draw->height);
-                } else {
+                } else if (!glamor_glyph_clipped(clip_extents, drawable, glyph_draw,
+                                                 &glyph->info, x, y)) {
                     struct glamor_glyph_private *glyph_priv = glamor_get_glyph_private((PixmapPtr)(glyph_draw));
                     struct glamor_glyph_atlas *next_atlas = glamor_atlas_for_glyph(glamor_priv, glyph_draw);
 
@@ -489,43 +555,13 @@ glamor_composite_glyphs(CARD8 op,
                             goto bail_one;
                     }
 
-                    /* Add the glyph
-                     */
-
                     glyphs_queued++;
-                    if (_X_LIKELY(glamor_glsl_has_ints(glamor_priv))) {
-                        v[0] = x - glyph->info.x;
-                        v[1] = y - glyph->info.y;
-                        v[2] = glyph_draw->width;
-                        v[3] = glyph_draw->height;
-                        v[4] = glyph_priv->x;
-                        v[5] = glyph_priv->y;
-                        v += 6;
-                    } else {
-                        v[0] = x - glyph->info.x;
-                        v[1] = y - glyph->info.y;
-                        v[2] = glyph_priv->x;
-                        v[3] = glyph_priv->y;
-                        v += 4;
-
-                        v[0] = x - glyph->info.x + glyph_draw->width;
-                        v[1] = y - glyph->info.y;
-                        v[2] = glyph_priv->x + glyph_draw->width;
-                        v[3] = glyph_priv->y;
-                        v += 4;
-
-                        v[0] = x - glyph->info.x + glyph_draw->width;
-                        v[1] = y - glyph->info.y + glyph_draw->height;
-                        v[2] = glyph_priv->x + glyph_draw->width;
-                        v[3] = glyph_priv->y + glyph_draw->height;
-                        v += 4;
-
-                        v[0] = x - glyph->info.x;
-                        v[1] = y - glyph->info.y + glyph_draw->height;
-                        v[2] = glyph_priv->x;
-                        v[3] = glyph_priv->y + glyph_draw->height;
-                        v += 4;
-                    }
+                    v = glamor_glyph_write_vertices(glamor_priv, v,
+                                                    x - glyph->info.x,
+                                                    y - glyph->info.y,
+                                                    glyph_draw->width,
+                                                    glyph_draw->height,
+                                                    glyph_priv);
                 }
             }
             x += glyph->info.xOff;

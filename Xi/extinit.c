@@ -1363,6 +1363,7 @@ XInputExtensionInit(void)
         EventSwapVector[DeviceMappingNotify] = SEventIDispatch;
         EventSwapVector[ChangeDeviceNotify] = SEventIDispatch;
         EventSwapVector[DevicePresenceNotify] = SEventIDispatch;
+        EventSwapVector[DevicePropertyNotify] = SEventIDispatch;
 
         GERegisterExtension(IReqCode, XI2EventSwap);
 

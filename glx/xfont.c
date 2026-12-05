@@ -107,7 +107,6 @@ MakeBitmapsFromFont(FontPtr pFont, int first, int count, int list_base)
     unsigned long i, nglyphs;
     CARD8 chs[2];               /* the font index we are going after */
     CharInfoPtr pci;
-    int rv;                     /* return value */
     int encoding = (FONTLASTROW(pFont) == 0) ? Linear16Bit : TwoD16Bit;
 
     glPixelStorei(GL_UNPACK_SWAP_BYTES, FALSE);
@@ -127,13 +126,10 @@ MakeBitmapsFromFont(FontPtr pFont, int first, int count, int list_base)
          ** Define a display list containing just a glBitmap() call.
          */
         glNewList(list_base + i, GL_COMPILE);
-        if (nglyphs) {
-            rv = __glXMakeBitmapFromGlyph(pFont, pci);
-            if (rv) {
-                return rv;
-            }
-        }
+        int ret = nglyphs ? __glXMakeBitmapFromGlyph(pFont, pci) : Success;
         glEndList();
+        if (ret != Success)
+            return ret;
     }
     return Success;
 }

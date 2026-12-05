@@ -24,6 +24,8 @@
 #include <dix-config.h>
 #endif
 
+#include <string.h>
+
 #include "mi.h"
 #include "scrnintstr.h"
 #include "gcstruct.h"
@@ -38,105 +40,62 @@ miCopyRegion(DrawablePtr pSrcDrawable,
              RegionPtr pDstRegion,
              int dx, int dy, miCopyProc copyProc, Pixel bitPlane, void *closure)
 {
-    int careful;
+    Bool careful;
     Bool reverse;
     Bool upsidedown;
-    BoxPtr pbox;
-    int nbox;
-    BoxPtr pboxNew1, pboxNew2, pboxBase, pboxNext, pboxTmp;
+    BoxPtr pbox = RegionRects(pDstRegion);
+    int nbox = RegionNumRects(pDstRegion);
+    BoxPtr reordered = NULL;
 
-    pbox = RegionRects(pDstRegion);
-    nbox = RegionNumRects(pDstRegion);
+    /* Windows may share the same backing pixmap. */
+    careful = pSrcDrawable == pDstDrawable ||
+        (pSrcDrawable->type == DRAWABLE_WINDOW &&
+         pDstDrawable->type == DRAWABLE_WINDOW);
+    reverse = careful && dx < 0 && dy <= 0;
+    upsidedown = careful && dy < 0;
 
-    /* XXX we have to err on the side of safety when both are windows,
-     * because we don't know if IncludeInferiors is being used.
-     */
-    careful = ((pSrcDrawable == pDstDrawable) ||
-               ((pSrcDrawable->type == DRAWABLE_WINDOW) &&
-                (pDstDrawable->type == DRAWABLE_WINDOW)));
-
-    pboxNew1 = NULL;
-    pboxNew2 = NULL;
-    if (careful && dy < 0 && dx < 0 && nbox > 1) {
-        upsidedown = TRUE;
-        reverse = TRUE;
-
-        pboxNew1 = xallocarray(nbox, sizeof(BoxRec));
-        if (!pboxNew1)
+    if (nbox > 1 && careful && (upsidedown || dx < 0)) {
+        reordered = xallocarray(nbox, sizeof(*reordered));
+        if (!reordered)
             return;
-        pboxBase = pboxNext = pbox + nbox - 1;
-        while (pboxBase >= pbox) {
-            while ((pboxNext >= pbox) && (pboxNext->y1 == pboxBase->y1))
-                pboxNext--;
-            pboxTmp = pboxBase;
-            while (pboxTmp > pboxNext)
-                *pboxNew1++ = *pboxTmp--;
-            pboxBase = pboxNext;
-        }
-        pboxNew1 -= nbox;
-        pbox = pboxNew1;
-    }
-    else {
-        if (careful && dy < 0) {
-            upsidedown = TRUE;
 
-            if (nbox > 1) {
-                /* keep ordering in each band, reverse order of bands */
-                pboxNew1 = xallocarray(nbox, sizeof(BoxRec));
-                if (!pboxNew1)
-                    return;
-                pboxBase = pboxNext = pbox + nbox - 1;
-                while (pboxBase >= pbox) {
-                    while ((pboxNext >= pbox) && (pboxBase->y1 == pboxNext->y1))
-                        pboxNext--;
-                    pboxTmp = pboxNext + 1;
-                    while (pboxTmp <= pboxBase) {
-                        *pboxNew1++ = *pboxTmp++;
-                    }
-                    pboxBase = pboxNext;
-                }
-                pboxNew1 -= nbox;
-                pbox = pboxNew1;
+        if (upsidedown && reverse) {
+            /* Reverse both the bands and the rectangles in each band. */
+            for (int i = 0; i < nbox; i++)
+                reordered[i] = pbox[nbox - 1 - i];
+        }
+        else if (upsidedown) {
+            /* Reverse the band order and copy each band left to right. */
+            int end = nbox;
+            int dest = 0;
+
+            while (end > 0) {
+                int start = end - 1;
+
+                while (start > 0 && pbox[start - 1].y1 == pbox[end - 1].y1)
+                    start--;
+                memcpy(reordered + dest, pbox + start,
+                       (end - start) * sizeof(*pbox));
+                dest += end - start;
+                end = start;
             }
         }
         else {
-            /* walk source top to bottom */
-            upsidedown = FALSE;
-        }
+            /* Reverse the rectangles within each band. */
+            int start = 0;
 
-        if (careful && dx < 0) {
-            /* walk source right to left */
-            if (dy <= 0)
-                reverse = TRUE;
-            else
-                reverse = FALSE;
+            while (start < nbox) {
+                int end = start + 1;
 
-            if (nbox > 1) {
-                /* reverse order of rects in each band */
-                pboxNew2 = xallocarray(nbox, sizeof(BoxRec));
-                if (!pboxNew2) {
-                    free(pboxNew1);
-                    return;
-                }
-                pboxBase = pboxNext = pbox;
-                while (pboxBase < pbox + nbox) {
-                    while ((pboxNext < pbox + nbox) &&
-                           (pboxNext->y1 == pboxBase->y1))
-                        pboxNext++;
-                    pboxTmp = pboxNext;
-                    while (pboxTmp != pboxBase) {
-                        *pboxNew2++ = *--pboxTmp;
-                    }
-                    pboxBase = pboxNext;
-                }
-                pboxNew2 -= nbox;
-                pbox = pboxNew2;
+                while (end < nbox && pbox[end].y1 == pbox[start].y1)
+                    end++;
+                for (int i = 0; i < end - start; i++)
+                    reordered[start + i] = pbox[end - 1 - i];
+                start = end;
             }
         }
-        else {
-            /* walk source left to right */
-            reverse = FALSE;
-        }
+
+        pbox = reordered;
     }
 
     (*copyProc) (pSrcDrawable,
@@ -144,8 +103,7 @@ miCopyRegion(DrawablePtr pSrcDrawable,
                  pGC,
                  pbox, nbox, dx, dy, reverse, upsidedown, bitPlane, closure);
 
-    free(pboxNew1);
-    free(pboxNew2);
+    free(reordered);
 }
 
 RegionPtr

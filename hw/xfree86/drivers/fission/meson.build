@@ -52,3 +52,11 @@ test('fission symbol test',
     xorg_symbol_test,
     args: symbol_test_args,
 )
+fission_prime_test = executable(
+    'fission-prime-handles-test',
+    ['dumb-bo-test.c', 'dumb_bo.c'],
+    include_directories: inc,
+    dependencies: [common_dep, libdrm_dep],
+)
+
+test('fission PRIME handles', fission_prime_test)

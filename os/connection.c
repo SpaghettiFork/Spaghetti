@@ -271,7 +271,8 @@ CreateWellKnownSockets(void)
 
         ListenTransFds[i] = fd;
         _XSERVTransSetOption(ListenTransConns[i], TRANS_CLOSEONEXEC, 0);
-        SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL);
+        if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL))
+            FatalError("Cannot monitor listening socket %d\n", fd);
 
         if (!_XSERVTransIsLocal(ListenTransConns[i]))
             DefineSelf (fd);
@@ -326,13 +327,18 @@ ResetWellKnownSockets(void)
 
                 int newfd = _XSERVTransGetConnectionNumber(ListenTransConns[i]);
 
+                if (newfd != ListenTransFds[i])
+                    RemoveNotifyFd(ListenTransFds[i]);
                 ListenTransFds[i] = newfd;
             }
         }
     }
-    for (i = 0; i < ListenTransCount; i++)
-        SetNotifyFd(ListenTransFds[i], EstablishNewConnections, X_NOTIFY_READ,
-                    NULL);
+    for (i = 0; i < ListenTransCount; i++) {
+        int fd = ListenTransFds[i];
+
+        if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL))
+            FatalError("Cannot monitor listening socket %d after reset\n", fd);
+    }
 
     ResetAuthorization();
     ResetHosts(display);
@@ -629,10 +635,12 @@ AllocNewConnection(XtransConnInfo trans_conn, int fd, CARD32 conn_time)
         return NullClient;
     }
     client->local = ComputeLocalClient(client);
-    ospoll_add(server_poll, fd,
-               ospoll_trigger_edge,
-               ClientReady,
-               client);
+    if (!ospoll_add(server_poll, fd, ospoll_trigger_edge, ClientReady, client)) {
+        /* Return the transport to EstablishNewConnections for rejection. */
+        oc->trans_conn = NULL;
+        CloseDownClient(client);
+        return NullClient;
+    }
     set_poll_client(client);
 
 #ifdef DEBUG
@@ -832,10 +840,10 @@ SetNotifyFd(int fd, NotifyFdProcPtr notify, int mask, void *data)
         n = calloc(1, sizeof (struct notify_fd));
         if (!n)
             return FALSE;
-        ospoll_add(server_poll, fd,
-                   ospoll_trigger_level,
-                   HandleNotifyFd,
-                   n);
+        if (!ospoll_add(server_poll, fd, ospoll_trigger_level, HandleNotifyFd, n)) {
+            free(n);
+            return FALSE;
+        }
     }
 
     if (mask == 0) {
@@ -845,10 +853,7 @@ SetNotifyFd(int fd, NotifyFdProcPtr notify, int mask, void *data)
         int listen = mask & ~n->mask;
         int mute = n->mask & ~mask;
 
-        if (listen)
-            ospoll_listen(server_poll, fd, listen);
-        if (mute)
-            ospoll_mute(server_poll, fd, mute);
+        ospoll_change_events(server_poll, fd, listen, mute);
         n->mask = mask;
         n->data = data;
         n->notify = notify;
@@ -1051,6 +1056,12 @@ ListenOnOpenFD(int fd, int noxauth)
     if (noxauth)
         ciptr->flags = ciptr->flags | TRANS_NOXAUTH;
 
+    if (!SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL)) {
+        ErrorF("Cannot monitor inherited listening socket %d\n", fd);
+        _XSERVTransCloseForCloning(ciptr);
+        return;
+    }
+
     /* Allocate space to store it */
     ListenTransFds =
         XNFreallocarray(ListenTransFds, ListenTransCount + 1, sizeof(int));
@@ -1061,8 +1072,6 @@ ListenOnOpenFD(int fd, int noxauth)
     /* Store it */
     ListenTransConns[ListenTransCount] = ciptr;
     ListenTransFds[ListenTransCount] = fd;
-
-    SetNotifyFd(fd, EstablishNewConnections, X_NOTIFY_READ, NULL);
 
     /* Increment the count */
     ListenTransCount++;

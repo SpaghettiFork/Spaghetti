@@ -42,12 +42,13 @@ DoSwapInterval(__GLXclientState * cl, GLbyte * pc, int do_swap)
 {
     xGLXVendorPrivateReq *const req = (xGLXVendorPrivateReq *) pc;
     ClientPtr client = cl->client;
-    const GLXContextTag tag = req->contextTag;
+    GLXContextTag tag;
     __GLXcontext *cx;
     GLint interval;
 
     REQUEST_FIXED_SIZE(xGLXVendorPrivateReq, 4);
 
+    tag = do_swap ? bswap_32(req->contextTag) : req->contextTag;
     cx = __glXLookupContextByTag(cl, tag);
 
     if ((cx == NULL) || (cx->pGlxScreen == NULL)) {

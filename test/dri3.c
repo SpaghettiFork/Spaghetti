@@ -74,10 +74,16 @@ receive_fd(ClientPtr client, int fd, void *closure)
 static int
 get_formats(ScreenPtr screen, CARD32 *count, CARD32 **formats)
 {
-    *count = 1;
-    *formats = malloc(sizeof(**formats));
+    static const CARD32 supported[] = {
+        DRM_FORMAT_XRGB8888,
+        DRM_FORMAT_XRGB2101010,
+        DRM_FORMAT_ARGB8888,
+    };
+
+    *count = ARRAY_SIZE(supported);
+    *formats = malloc(sizeof(supported));
     assert(*formats);
-    **formats = DRM_FORMAT_ARGB8888;
+    memcpy(*formats, supported, sizeof(supported));
     return TRUE;
 }
 
@@ -85,11 +91,11 @@ static int
 get_modifiers(ScreenPtr screen, uint32_t format, uint32_t *count,
               uint64_t **modifiers)
 {
-    assert(format == DRM_FORMAT_ARGB8888);
     *count = 1;
     *modifiers = malloc(sizeof(**modifiers));
     assert(*modifiers);
-    **modifiers = DRM_FORMAT_MOD_LINEAR;
+    /* Give each format a distinct list to check modifier selection. */
+    **modifiers = format;
     return TRUE;
 }
 
@@ -197,18 +203,29 @@ dri3_test_send_reply(struct dri3_test *test)
 static void
 dri3_test_modifiers(struct dri3_test *test)
 {
+    static const struct {
+        CARD8 depth;
+        CARD32 format;
+    } cases[] = {
+        {24, DRM_FORMAT_XRGB8888},
+        {30, DRM_FORMAT_XRGB2101010},
+        {32, DRM_FORMAT_ARGB8888},
+    };
+
     CARD32 ndrawable = 0, nscreen = 0;
     CARD64 sentinel = 0;
     CARD64 *drawable_modifiers = NULL, *screen_modifiers = NULL;
 
-    assert(dri3_get_supported_modifiers(&test->screen, &test->drawable,
-                                        DRI3_TEST_DEPTH, DRI3_TEST_BPP,
-                                        &ndrawable, &drawable_modifiers,
-                                        &nscreen,
-                                        &screen_modifiers) == Success);
-    assert(ndrawable == 0 && !drawable_modifiers);
-    assert(nscreen == 1 && screen_modifiers[0] == DRM_FORMAT_MOD_LINEAR);
-    free(screen_modifiers);
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        int result = dri3_get_supported_modifiers(
+            &test->screen, &test->drawable, cases[i].depth, DRI3_TEST_BPP,
+            &ndrawable, &drawable_modifiers, &nscreen, &screen_modifiers);
+
+        assert(result == Success);
+        assert(ndrawable == 0 && !drawable_modifiers);
+        assert(nscreen == 1 && screen_modifiers[0] == cases[i].format);
+        free(screen_modifiers);
+    }
 
     ndrawable = nscreen = UINT32_MAX;
     drawable_modifiers = screen_modifiers = &sentinel;

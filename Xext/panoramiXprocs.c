@@ -1985,7 +1985,8 @@ PanoramiXGetImage(ClientPtr client)
     char *pBuf;
     int i, x, y, w, h, format, rc;
     Mask plane = 0, planemask;
-    long widthBytesLine, length;
+    int widthBytesLine, length;
+    int planes = 1;
 
     REQUEST(xGetImageReq);
 
@@ -2061,16 +2062,16 @@ PanoramiXGetImage(ClientPtr client)
     };
     if (format == ZPixmap) {
         widthBytesLine = PixmapBytePad(w, pDraw->depth);
-        length = widthBytesLine * h;
-
     }
     else {
         widthBytesLine = BitmapBytePad(w);
         plane = ((Mask) 1) << (pDraw->depth - 1);
-        /* only planes asked for */
-        length = widthBytesLine * h * Ones(planemask & (plane | (plane - 1)));
-
+        planes = Ones(planemask & (plane | (plane - 1)));
     }
+
+    length = dixGetImageReplyLength(widthBytesLine, h, planes);
+    if (length < 0)
+        return BadAlloc;
 
     xgi.length = bytes_to_int32(length);
     pBuf = ReserveClientOutputSpace(client, length + sizeof(xgi));
@@ -2082,23 +2083,24 @@ PanoramiXGetImage(ClientPtr client)
     memcpy(pBuf, &xgi, sizeof(xgi));
     pBuf += sizeof(xgi);
 
-    if (length == 0) {
-        /* nothing to do */
-    } else if (format == ZPixmap) {
-        XineramaGetImageData(drawables,
-                             x, y, w, h,
-                             format, planemask,
-                             pBuf, widthBytesLine,
-                             isRoot);
-    } else { /* XYPixmap */
-        int plane_size = h * widthBytesLine;
+    if (length) {
+        /* Screen gaps can leave parts of the destination untouched. */
+        memset(pBuf, 0, length);
+        if (format == ZPixmap) {
+            XineramaGetImageData(drawables, x, y, w, h, format, planemask,
+                                 pBuf, widthBytesLine, isRoot);
+        }
+        else {
+            int plane_size = h * widthBytesLine;
 
-        XineramaGetImageData(drawables,
-                             x, y, w, h,
-                             format, plane, pBuf,
-                             widthBytesLine, isRoot);
-
-        pBuf += plane_size;
+            for (; plane; plane >>= 1) {
+                if (planemask & plane) {
+                    XineramaGetImageData(drawables, x, y, w, h, format, plane,
+                                         pBuf, widthBytesLine, isRoot);
+                    pBuf += plane_size;
+                }
+            }
+        }
     }
     CommitClientOutputSpace (client, sizeof (xGetImageReply) + length);
     return Success;

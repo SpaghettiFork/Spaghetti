@@ -96,7 +96,7 @@ extern void
 extern GlyphPtr FindGlyphByHash(unsigned char sha1[20], int format);
 
 extern int
-HashGlyph(xGlyphInfo * gi,
+HashGlyph(PictFormatPtr format, xGlyphInfo *gi,
           CARD8 *bits, unsigned long size, unsigned char sha1[20]);
 
 extern void
@@ -108,6 +108,8 @@ extern Bool
 extern GlyphPtr FindGlyph(GlyphSetPtr glyphSet, Glyph id);
 
 extern GlyphPtr AllocateGlyph(xGlyphInfo * gi, int format);
+
+extern void DestroyGlyph(GlyphPtr glyph);
 
 extern void FreeGlyph(GlyphPtr glyph, int format);
 

@@ -298,8 +298,13 @@ miSpriteInitialize(ScreenPtr pScreen, miPointerScreenFuncPtr screenFuncs)
                                         NULL,
                                         DamageReportRawRegion,
                                         TRUE, pScreen, pScreen);
+    if (!pScreenPriv->pDamage) {
+        free(pScreenPriv);
+        return FALSE;
+    }
 
     if (!miPointerInitialize(pScreen, &miSpritePointerFuncs, screenFuncs, TRUE)) {
+        DamageDestroy(pScreenPriv->pDamage);
         free(pScreenPriv);
         return FALSE;
     }

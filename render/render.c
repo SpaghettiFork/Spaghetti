@@ -1073,7 +1073,7 @@ ProcRenderAddGlyphs(ClientPtr client)
         if (remain < size)
             break;
 
-        err = HashGlyph(&gi[i], bits, size, glyph_new->sha1);
+        err = HashGlyph(glyphSet->format, &gi[i], bits, size, glyph_new->sha1);
         if (err)
             goto bail;
 
@@ -1188,11 +1188,12 @@ ProcRenderAddGlyphs(ClientPtr client)
     if (pSrcPix)
         FreeScratchPixmapHeader(pSrcPix);
     for (i = 0; i < nglyphs; i++) {
-        if (glyphs[i].glyph) {
-            --glyphs[i].glyph->refcnt;
-            if (!glyphs[i].found)
-                free(glyphs[i].glyph);
-        }
+        if (!glyphs[i].glyph)
+            continue;
+        if (glyphs[i].found)
+            FreeGlyph(glyphs[i].glyph, glyphSet->fdepth);
+        else
+            DestroyGlyph(glyphs[i].glyph);
     }
     if (glyphsBase != glyphsLocal)
         free(glyphsBase);

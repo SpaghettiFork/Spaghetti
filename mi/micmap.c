@@ -430,20 +430,21 @@ miInitVisuals(VisualPtr * visualp, DepthPtr * depthp, int *nvisualp,
               unsigned long sizes, int bitsPerRGB, int preferredVis)
 {
     int i, j = 0, k;
-    VisualPtr visual;
-    DepthPtr depth;
+    VisualPtr visual, visualArray;
+    DepthPtr depth, depthArray;
     VisualID *vid;
     int d, b;
     int f;
     int ndepth, nvisual;
     int nvtype;
     int vtype;
-    miVisualsPtr visuals, nextVisuals;
+    miVisualsPtr visuals;
     int *preferredCVCs, *prefp;
     int first_depth;
+    Bool generateVisuals = !miVisuals;
 
     /* none specified, we'll guess from pixmap formats */
-    if (!miVisuals) {
+    if (generateVisuals) {
         for (f = 0; f < screenInfo.numPixmapFormats; f++) {
             d = screenInfo.formats[f].depth;
             b = screenInfo.formats[f].bitsPerPixel;
@@ -451,33 +452,32 @@ miInitVisuals(VisualPtr * visualp, DepthPtr * depthp, int *nvisualp,
                 vtype = miGetDefaultVisualMask(d);
             else
                 vtype = 0;
-            if (!miSetVisualTypes(d, vtype, bitsPerRGB, -1))
+            if (!miSetVisualTypes(d, vtype, bitsPerRGB, -1)) {
+                miClearVisualTypes();
                 return FALSE;
+            }
         }
     }
     nvisual = 0;
     ndepth = 0;
-    for (visuals = miVisuals; visuals; visuals = nextVisuals) {
-        nextVisuals = visuals->next;
+    for (visuals = miVisuals; visuals; visuals = visuals->next) {
         ndepth++;
         nvisual += visuals->count;
     }
-    depth = xallocarray(ndepth, sizeof(DepthRec));
-    visual = xallocarray(nvisual, sizeof(VisualRec));
-    preferredCVCs = xallocarray(ndepth, sizeof(int));
-    if (!depth || !visual || !preferredCVCs) {
-        free(depth);
-        free(visual);
-        free(preferredCVCs);
+    if (!nvisual) {
+        if (generateVisuals)
+            miClearVisualTypes();
         return FALSE;
     }
-    *depthp = depth;
-    *visualp = visual;
-    *ndepthp = ndepth;
-    *nvisualp = nvisual;
+
+    depth = depthArray = xallocarray(ndepth, sizeof(DepthRec));
+    visual = visualArray = xallocarray(nvisual, sizeof(VisualRec));
+    preferredCVCs = xallocarray(ndepth, sizeof(int));
+    if (!depth || !visual || !preferredCVCs)
+        goto fail;
+
     prefp = preferredCVCs;
-    for (visuals = miVisuals; visuals; visuals = nextVisuals) {
-        nextVisuals = visuals->next;
+    for (visuals = miVisuals; visuals; visuals = visuals->next) {
         d = visuals->depth;
         vtype = visuals->visuals;
         nvtype = visuals->count;
@@ -486,12 +486,8 @@ miInitVisuals(VisualPtr * visualp, DepthPtr * depthp, int *nvisualp,
         vid = NULL;
         if (nvtype) {
             vid = xallocarray(nvtype, sizeof(VisualID));
-            if (!vid) {
-                free(depth);
-                free(visual);
-                free(preferredCVCs);
-                return FALSE;
-            }
+            if (!vid)
+                goto fail;
         }
         depth->depth = d;
         depth->numVids = nvtype;
@@ -531,11 +527,9 @@ miInitVisuals(VisualPtr * visualp, DepthPtr * depthp, int *nvisualp,
             vid++;
             visual++;
         }
-        free(visuals);
     }
-    miVisuals = NULL;
-    visual = *visualp;
-    depth = *depthp;
+    visual = visualArray;
+    depth = depthArray;
 
     /*
      * if we did not supplyied by a preferred visual class
@@ -580,12 +574,28 @@ miInitVisuals(VisualPtr * visualp, DepthPtr * depthp, int *nvisualp,
             break;
     }
     if (i == ndepth) {
-        i = 0;
+        for (i = 0; !depth[i].numVids; i++);
         j = 0;
     }
+
+    miClearVisualTypes();
+    *depthp = depthArray;
+    *visualp = visualArray;
+    *ndepthp = ndepth;
+    *nvisualp = nvisual;
     *rootDepthp = depth[i].depth;
     *defaultVisp = depth[i].vids[j];
     free(preferredCVCs);
 
     return TRUE;
+
+ fail:
+    while (depth != depthArray)
+        free((--depth)->vids);
+    free(depthArray);
+    free(visualArray);
+    free(preferredCVCs);
+    if (generateVisuals)
+        miClearVisualTypes();
+    return FALSE;
 }

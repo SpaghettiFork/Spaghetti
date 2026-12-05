@@ -328,12 +328,6 @@ InputThreadDoWork(void *arg)
     pthread_setname_np ("InputThread");
 #endif
 
-    ospoll_add(inputThreadInfo->fds, hotplugPipeRead,
-               ospoll_trigger_level,
-               InputThreadPipeNotify,
-               NULL);
-    ospoll_listen(inputThreadInfo->fds, hotplugPipeRead, X_NOTIFY_READ);
-
     while (inputThreadInfo->running)
     {
         DebugF("input-thread: %s waiting for devices\n", __func__);
@@ -347,12 +341,16 @@ InputThreadDoWork(void *arg)
             xorg_list_for_each_entry_safe(dev, tmp, &inputThreadInfo->devs, node) {
                 switch (dev->state) {
                 case device_state_added:
-                    ospoll_add(inputThreadInfo->fds, dev->fd,
-                               ospoll_trigger_level,
-                               InputReady,
-                               dev);
-                    ospoll_listen(inputThreadInfo->fds, dev->fd, X_NOTIFY_READ);
-                    dev->state = device_state_running;
+                    if (!ospoll_add(inputThreadInfo->fds, dev->fd,
+                                    ospoll_trigger_level, InputReady, dev)) {
+                        ErrorF("input-thread: could not monitor device %d\n",
+                               dev->fd);
+                        xorg_list_del(&dev->node);
+                        free(dev);
+                    } else {
+                        ospoll_listen(inputThreadInfo->fds, dev->fd, X_NOTIFY_READ);
+                        dev->state = device_state_running;
+                    }
                     break;
                 case device_state_running:
                     break;
@@ -417,6 +415,8 @@ InputThreadPreInit(void)
     inputThreadInfo->thread = 0;
     xorg_list_init(&inputThreadInfo->devs);
     inputThreadInfo->fds = ospoll_create();
+    if (!inputThreadInfo->fds)
+        FatalError("input-thread: could not create poll set\n");
 
     /* By making read head non-blocking, we ensure that while the main thread
      * is busy servicing client requests, the dedicated input thread can work
@@ -429,7 +429,9 @@ InputThreadPreInit(void)
         flags |= FD_CLOEXEC;
         (void)fcntl(inputThreadInfo->readPipe, F_SETFD, flags);
     }
-    SetNotifyFd(inputThreadInfo->readPipe, InputThreadNotifyPipe, X_NOTIFY_READ, NULL);
+    if (!SetNotifyFd(inputThreadInfo->readPipe, InputThreadNotifyPipe,
+                     X_NOTIFY_READ, NULL))
+        FatalError("input-thread: could not monitor the input pipe\n");
 
     inputThreadInfo->writePipe = fds[1];
 
@@ -441,6 +443,10 @@ InputThreadPreInit(void)
         (void)fcntl(hotplugPipeRead, F_SETFD, flags);
     }
     hotplugPipeWrite = hotplugPipe[1];
+    if (!ospoll_add(inputThreadInfo->fds, hotplugPipeRead,
+                    ospoll_trigger_level, InputThreadPipeNotify, NULL))
+        FatalError("input-thread: could not monitor the hotplug pipe\n");
+    ospoll_listen(inputThreadInfo->fds, hotplugPipeRead, X_NOTIFY_READ);
 
 #ifndef __linux__ /* Linux does not deal well with renaming the main thread */
 #if defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID)
@@ -486,10 +492,12 @@ InputThreadInit(void)
 #endif
 
     DebugF("input-thread: creating thread\n");
-    pthread_create(&inputThreadInfo->thread, &attr,
-                   &InputThreadDoWork, NULL);
+    int error = pthread_create(&inputThreadInfo->thread, &attr,
+                               &InputThreadDoWork, NULL);
 
-    pthread_attr_destroy (&attr);
+    pthread_attr_destroy(&attr);
+    if (error)
+        FatalError("input-thread: could not start thread: %s\n", strerror(error));
 }
 
 /**

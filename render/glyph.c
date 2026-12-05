@@ -162,7 +162,7 @@ FindGlyphRef(GlyphHashPtr hash,
 }
 
 int
-HashGlyph(xGlyphInfo * gi,
+HashGlyph(PictFormatPtr format, xGlyphInfo *gi,
           CARD8 *bits, unsigned long size, unsigned char sha1[20])
 {
     sha1_context* ctx;
@@ -172,6 +172,7 @@ HashGlyph(xGlyphInfo * gi,
         return BadAlloc;
 
     sha1_init(ctx);
+    sha1_update(ctx, &format->direct, sizeof(format->direct));
     sha1_update(ctx, gi, sizeof(xGlyphInfo));
     sha1_update(ctx, bits, size);
     sha1_finalize(ctx, sha1);
@@ -224,8 +225,8 @@ CheckDuplicates(GlyphHashPtr hash, char *where)
 #define DuplicateRef(a,b)
 #endif
 
-static void
-FreeGlyphPicture(GlyphPtr glyph)
+void
+DestroyGlyph(GlyphPtr glyph)
 {
     PictureScreenPtr ps;
     int i;
@@ -240,6 +241,7 @@ FreeGlyphPicture(GlyphPtr glyph)
         if (ps)
             (*ps->UnrealizeGlyph) (pScreen, glyph);
     }
+    dixFreeObjectWithPrivates(glyph, PRIVATE_GLYPH);
 }
 
 void
@@ -271,8 +273,7 @@ FreeGlyph(GlyphPtr glyph, int format)
             globalGlyphs[format].tableEntries--;
         }
 
-        FreeGlyphPicture(glyph);
-        dixFreeObjectWithPrivates(glyph, PRIVATE_GLYPH);
+        DestroyGlyph(glyph);
     }
 }
 
@@ -613,6 +614,11 @@ miGlyphs(CARD8 op,
             return;
         }
         pGC = GetScratchGC(pMaskPixmap->drawable.depth, pScreen);
+        if (!pGC) {
+            FreePicture(pMask, 0);
+            (*pScreen->DestroyPixmap) (pMaskPixmap);
+            return;
+        }
         ValidateGC(&pMaskPixmap->drawable, pGC);
         rect.x = 0;
         rect.y = 0;

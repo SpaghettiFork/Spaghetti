@@ -97,6 +97,7 @@ Equipment Corporation.
  */
 
 #ifdef HAVE_DIX_CONFIG_H
+#include <limits.h>
 #include <dix-config.h>
 #include <version-config.h>
 #endif
@@ -252,6 +253,7 @@ long SmartScheduleMaxSlice = SMART_SCHEDULE_MAX_SLICE;
 volatile long SmartScheduleTime;
 int SmartScheduleLatencyLimited = 0;
 static ClientPtr SmartLastClient;
+static CARD32 SmartRecoveryTick[MAXCLIENTS];
 static int SmartLastIndex[SMART_MAX_PRIORITY - SMART_MIN_PRIORITY + 1];
 
 #ifdef SMART_DEBUG
@@ -330,37 +332,39 @@ mark_client_ungrab(void)
 static ClientPtr
 SmartScheduleClient(void)
 {
+    const int robin_mask = LimitClients - 1;
     ClientPtr pClient, best = NULL;
     int bestRobin, robin;
     long now = SmartScheduleTime;
-    long idle;
+    CARD32 recovery_now = GetTimeInMillis();
+    CARD32 idle = 2 * (CARD32) SmartScheduleSlice;
     int nready = 0;
 
     bestRobin = 0;
-    idle = 2 * SmartScheduleSlice;
 
     xorg_list_for_each_entry(pClient, &ready_clients, ready) {
         nready++;
 
-        /* Praise clients which haven't run in a while */
-        if ((now - pClient->smart_stop_tick) >= idle) {
-            if (pClient->smart_priority < 0)
-                pClient->smart_priority++;
+        /* Recover at most one priority level per idle interval. */
+        if (pClient->smart_priority < 0 &&
+            recovery_now - SmartRecoveryTick[pClient->index] >= idle) {
+            pClient->smart_priority++;
+            SmartRecoveryTick[pClient->index] = recovery_now;
         }
 
         /* Figure out where this client sits in the round-robin history. */
         int prioIdx = pClient->smart_priority - SMART_MIN_PRIORITY;
- 
+
         /* This client outranks everything so far, just take it.
          * No point working out round-robin distance here. */
         if (!best || pClient->priority > best->priority) {
             best = pClient;
-            bestRobin = (pClient->index - SmartLastIndex[prioIdx]) & 0xff;
+            bestRobin = (pClient->index - SmartLastIndex[prioIdx]) & robin_mask;
         }
         /* Same rank as the current best: prefer whoever has waited longer,
          * falling back to round-robin order when that ties too. */
         else if (pClient->priority == best->priority) {
-            robin = (pClient->index - SmartLastIndex[prioIdx]) & 0xff;
+            robin = (pClient->index - SmartLastIndex[prioIdx]) & robin_mask;
             if (pClient->smart_priority > best->smart_priority ||
                 (pClient->smart_priority == best->smart_priority &&
                  robin > bestRobin)) {
@@ -487,6 +491,8 @@ Dispatch(void)
 
     nextFreeClientID = 1;
     nClients = 0;
+
+    /* This is needed to track clients between server generations. */
     for (int i = 1; i < currentMaxClients; i++)
         if (clients[i] && !clients[i]->clientGone &&
             clients[i]->clientState == ClientStateRunning)
@@ -589,8 +595,12 @@ Dispatch(void)
                     break;
                 }
             }
-            if (client == SmartLastClient)
-                client->smart_stop_tick = SmartScheduleTime;
+            if (client == SmartLastClient) {
+                long stop = SmartScheduleTime;
+
+                client->smart_stop_tick = stop;
+                SmartRecoveryTick[client->index] = GetTimeInMillis();
+            }
         }
         dispatchException &= ~DE_PRIORITYCHANGE;
     }
@@ -620,8 +630,10 @@ CreateConnectionBlock(void)
     xVisualType visual;
     xPixmapFormat format;
     unsigned long vid;
-    int i, j, k, lenofblock, sizesofar = 0;
-    char *pBuf;
+    int i, j, k;
+    const size_t max_setup_bytes = UINT16_MAX * 4U;
+    size_t lenofblock;
+    char *block, *pBuf;
     const char VendorString[] = VENDOR_NAME;
 
     memset(&setup, 0, sizeof(xConnSetup));
@@ -639,6 +651,8 @@ CreateConnectionBlock(void)
 
     setup.bitmapBitOrder = screenInfo.bitmapBitOrder;
     setup.motionBufferSize = NumMotionEvents();
+    if (screenInfo.numScreens > UINT8_MAX)
+        return FALSE;
     setup.numRoots = screenInfo.numScreens;
     setup.nbytesVendor = strlen(VendorString);
     setup.numFormats = screenInfo.numPixmapFormats;
@@ -649,19 +663,37 @@ CreateConnectionBlock(void)
         pad_to_int32(setup.nbytesVendor) +
         (setup.numFormats * sizeof(xPixmapFormat)) +
         (setup.numRoots * sizeof(xWindowRoot));
-    ConnectionInfo = malloc(lenofblock);
-    if (!ConnectionInfo)
+    if (lenofblock > max_setup_bytes)
         return FALSE;
 
-    memcpy(ConnectionInfo, &setup, sizeof(xConnSetup));
-    sizesofar = sizeof(xConnSetup);
-    pBuf = ConnectionInfo + sizeof(xConnSetup);
+    for (i = 0; i < screenInfo.numScreens; i++) {
+        ScreenPtr pScreen = screenInfo.screens[i];
+
+        if (pScreen->numDepths > UINT8_MAX)
+            return FALSE;
+        for (j = 0; j < pScreen->numDepths; j++) {
+            DepthPtr pDepth = &pScreen->allowedDepths[j];
+            size_t depth_size;
+
+            if (pDepth->numVids > UINT16_MAX)
+                return FALSE;
+            depth_size = sizeof(xDepth) + pDepth->numVids * sizeof(xVisualType);
+            if (depth_size > max_setup_bytes - lenofblock)
+                return FALSE;
+            lenofblock += depth_size;
+        }
+    }
+
+    block = malloc(lenofblock);
+    if (!block)
+        return FALSE;
+
+    memcpy(block, &setup, sizeof(xConnSetup));
+    pBuf = block + sizeof(xConnSetup);
 
     memcpy(pBuf, VendorString, (size_t) setup.nbytesVendor);
-    sizesofar += setup.nbytesVendor;
     pBuf += setup.nbytesVendor;
     i = padding_for_int32(setup.nbytesVendor);
-    sizesofar += i;
     while (--i >= 0)
         *pBuf++ = 0;
 
@@ -672,10 +704,9 @@ CreateConnectionBlock(void)
         format.scanLinePad = screenInfo.formats[i].scanlinePad;
         memcpy(pBuf, &format, sizeof(xPixmapFormat));
         pBuf += sizeof(xPixmapFormat);
-        sizesofar += sizeof(xPixmapFormat);
     }
 
-    connBlockScreenStart = sizesofar;
+    connBlockScreenStart = pBuf - block;
     memset(&depth, 0, sizeof(xDepth));
     memset(&visual, 0, sizeof(xVisualType));
     for (i = 0; i < screenInfo.numScreens; i++) {
@@ -701,25 +732,14 @@ CreateConnectionBlock(void)
         root.rootDepth = pScreen->rootDepth;
         root.nDepths = pScreen->numDepths;
         memcpy(pBuf, &root, sizeof(xWindowRoot));
-        sizesofar += sizeof(xWindowRoot);
         pBuf += sizeof(xWindowRoot);
 
         pDepth = pScreen->allowedDepths;
         for (j = 0; j < pScreen->numDepths; j++, pDepth++) {
-            lenofblock += sizeof(xDepth) +
-                (pDepth->numVids * sizeof(xVisualType));
-            pBuf = (char *) realloc(ConnectionInfo, lenofblock);
-            if (!pBuf) {
-                free(ConnectionInfo);
-                return FALSE;
-            }
-            ConnectionInfo = pBuf;
-            pBuf += sizesofar;
             depth.depth = pDepth->depth;
             depth.nVisuals = pDepth->numVids;
             memcpy(pBuf, &depth, sizeof(xDepth));
             pBuf += sizeof(xDepth);
-            sizesofar += sizeof(xDepth);
             for (k = 0; k < pDepth->numVids; k++) {
                 vid = pDepth->vids[k];
                 for (pVisual = pScreen->visuals;
@@ -733,10 +753,10 @@ CreateConnectionBlock(void)
                 visual.blueMask = pVisual->blueMask;
                 memcpy(pBuf, &visual, sizeof(xVisualType));
                 pBuf += sizeof(xVisualType);
-                sizesofar += sizeof(xVisualType);
             }
         }
     }
+    ConnectionInfo = block;
     connSetupPrefix.success = xTrue;
     connSetupPrefix.length = lenofblock / 4;
     connSetupPrefix.majorVersion = X_PROTOCOL;
@@ -1088,6 +1108,9 @@ ProcQueryTree(ClientPtr client)
     pHead = RealChildHead(pWin);
     for (pChild = pWin->lastChild; pChild != pHead; pChild = pChild->prevSib)
         numChildren++;
+    if (numChildren > UINT16_MAX)
+        return BadAlloc;
+
     if (numChildren) {
         int curChild = 0;
 
@@ -1309,20 +1332,14 @@ ProcTranslateCoords(ClientPtr client)
 int
 ProcOpenFont(ClientPtr client)
 {
-    int err;
-
     REQUEST(xOpenFontReq);
 
     REQUEST_FIXED_SIZE(xOpenFontReq, stuff->nbytes);
     client->errorValue = stuff->fid;
     LEGAL_NEW_RESOURCE(stuff->fid, client);
-    err = OpenFont(client, stuff->fid, (Mask) 0,
-                   stuff->nbytes, (char *) &stuff[1]);
-    if (err == Success) {
-        return Success;
-    }
-    else
-        return err;
+
+    return OpenFont(client, stuff->fid, 0,
+                    stuff->nbytes, (char *) &stuff[1]);
 }
 
 int
@@ -1377,7 +1394,7 @@ ProcQueryFont(ClientPtr client)
             FONTINFONPROPS(FONTCHARSET(pFont)) * sizeof(xFontProp) +
             nprotoxcistructs * sizeof(xCharInfo);
 
-        reply = ReserveClientOutputSpace(client, rlength);
+        reply = malloc(rlength);
         if (!reply) {
             return BadAlloc;
         }
@@ -1388,7 +1405,8 @@ ProcQueryFont(ClientPtr client)
         reply->sequenceNumber = client->sequence;
 
         QueryFont(pFont, reply, nprotoxcistructs);
-        CommitClientOutputSpace(client, rlength);
+        WriteReplyToClient(client, rlength, reply);
+        free(reply);
         return Success;
     }
 }
@@ -1676,9 +1694,9 @@ ProcSetClipRectangles(ClientPtr client)
         return result;
 
     nr = (client->req_len << 2) - sizeof(xSetClipRectanglesReq);
-    if (nr & 4)
+    if (nr % sizeof(xRectangle))
         return BadLength;
-    nr >>= 3;
+    nr /= sizeof(xRectangle);
     return SetClipRects(pGC, stuff->xOrigin, stuff->yOrigin,
                         nr, (xRectangle *) &stuff[1], (int) stuff->ordering);
 }
@@ -2156,6 +2174,19 @@ ProcPutImage(ClientPtr client)
     return Success;
 }
 
+int
+dixGetImageReplyLength(int stride, int height, int planes)
+{
+    /* Leave room for the header and rounding to protocol words. */
+    if (!planes || !height)
+        return 0;
+
+    if (stride > (INT_MAX - sz_xGetImageReply - 3) / planes / height)
+        return -1;
+
+    return stride * height * planes;
+}
+
 static int
 DoGetImage(ClientPtr client, int format, Drawable drawable,
            int x, int y, int width, int height,
@@ -2166,7 +2197,8 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
 
     /* coordinates relative to the bounding drawable */
     int relx, rely;
-    long widthBytesLine, length;
+    int widthBytesLine, length;
+    int planes = 1;
     Mask plane = 0;
     char *pBuf;
     xGetImageReply xgi;
@@ -2244,17 +2276,16 @@ DoGetImage(ClientPtr client, int format, Drawable drawable,
     xgi.depth = pDraw->depth;
     if (format == ZPixmap) {
         widthBytesLine = PixmapBytePad(width, pDraw->depth);
-        length = widthBytesLine * height;
-
     }
     else {
         widthBytesLine = BitmapBytePad(width);
         plane = ((Mask) 1) << (pDraw->depth - 1);
-        /* only planes asked for */
-        length = widthBytesLine * height *
-            Ones(planemask & (plane | (plane - 1)));
-
+        planes = Ones(planemask & (plane | (plane - 1)));
     }
+
+    length = dixGetImageReplyLength(widthBytesLine, height, planes);
+    if (length < 0)
+        return BadAlloc;
 
     xgi.length = bytes_to_int32(length);
     pBuf = ReserveClientOutputSpace(client, length + sizeof(xgi));
@@ -2330,8 +2361,6 @@ ProcGetImage(ClientPtr client)
 int
 ProcPolyText(ClientPtr client)
 {
-    int err;
-
     REQUEST(xPolyTextReq);
     DrawablePtr pDraw;
     GC *pGC;
@@ -2339,24 +2368,17 @@ ProcPolyText(ClientPtr client)
     REQUEST_AT_LEAST_SIZE(xPolyTextReq);
     VALIDATE_DRAWABLE_AND_GC(stuff->drawable, pDraw, DixWriteAccess);
 
-    err = PolyText(client,
-                   pDraw,
-                   pGC,
-                   (unsigned char *) &stuff[1],
-                   ((unsigned char *) stuff) + (client->req_len << 2),
-                   stuff->x, stuff->y, stuff->reqType, stuff->drawable);
-
-    if (err == Success) {
-        return Success;
-    }
-    else
-        return err;
+    return PolyText(client,
+                    pDraw,
+                    pGC,
+                    (unsigned char *) &stuff[1],
+                    ((unsigned char *) stuff) + (client->req_len << 2),
+                    stuff->x, stuff->y, stuff->reqType, stuff->drawable);
 }
 
 int
 ProcImageText8(ClientPtr client)
 {
-    int err;
     DrawablePtr pDraw;
     GC *pGC;
 
@@ -2365,24 +2387,17 @@ ProcImageText8(ClientPtr client)
     REQUEST_FIXED_SIZE(xImageTextReq, stuff->nChars);
     VALIDATE_DRAWABLE_AND_GC(stuff->drawable, pDraw, DixWriteAccess);
 
-    err = ImageText(client,
-                    pDraw,
-                    pGC,
-                    stuff->nChars,
-                    (unsigned char *) &stuff[1],
-                    stuff->x, stuff->y, stuff->reqType, stuff->drawable);
-
-    if (err == Success) {
-        return Success;
-    }
-    else
-        return err;
+    return ImageText(client,
+                     pDraw,
+                     pGC,
+                     stuff->nChars,
+                     (unsigned char *) &stuff[1],
+                     stuff->x, stuff->y, stuff->reqType, stuff->drawable);
 }
 
 int
 ProcImageText16(ClientPtr client)
 {
-    int err;
     DrawablePtr pDraw;
     GC *pGC;
 
@@ -2391,18 +2406,12 @@ ProcImageText16(ClientPtr client)
     REQUEST_FIXED_SIZE(xImageTextReq, stuff->nChars << 1);
     VALIDATE_DRAWABLE_AND_GC(stuff->drawable, pDraw, DixWriteAccess);
 
-    err = ImageText(client,
-                    pDraw,
-                    pGC,
-                    stuff->nChars,
-                    (unsigned char *) &stuff[1],
-                    stuff->x, stuff->y, stuff->reqType, stuff->drawable);
-
-    if (err == Success) {
-        return Success;
-    }
-    else
-        return err;
+    return ImageText(client,
+                     pDraw,
+                     pGC,
+                     stuff->nChars,
+                     (unsigned char *) &stuff[1],
+                     stuff->x, stuff->y, stuff->reqType, stuff->drawable);
 }
 
 int
@@ -2562,7 +2571,7 @@ ProcListInstalledColormaps(ClientPtr client)
     if (rc != Success)
         return rc;
 
-    preply = malloc(sizeof(xListInstalledColormapsReply) +
+    preply = calloc(1, sizeof(xListInstalledColormapsReply) +
                     pWin->drawable.pScreen->maxInstalledCmaps *
                     sizeof(Colormap));
     if (!preply)
@@ -2884,6 +2893,9 @@ ProcQueryColors(ClientPtr client)
 
         count =
             bytes_to_int32((client->req_len << 2) - sizeof(xQueryColorsReq));
+        if (count > UINT16_MAX)
+            return BadAlloc;
+
         prgbs = calloc(count, sizeof(xrgb));
         if (!prgbs && count)
             return BadAlloc;
@@ -3325,13 +3337,10 @@ ProcKillClient(ClientPtr client)
 
     rc = dixLookupClient(&killclient, stuff->id, client, DixDestroyAccess);
     if (rc == Success) {
-        CloseDownClient(killclient);
-        if (client == killclient) {
-            /* force yield and return Success, so that Dispatch()
-             * doesn't try to touch client
-             */
-            isItTimeToYield = TRUE;
-        }
+        if (client == killclient)
+            MarkClientException(client);
+        else
+            CloseDownClient(killclient);
         return Success;
     }
     else
@@ -3570,6 +3579,7 @@ InitClient(ClientPtr client, int i, void *ospriv)
     QueryMinMaxKeyCodes(&client->minKC, &client->maxKC);
     client->smart_start_tick = SmartScheduleTime;
     client->smart_stop_tick = SmartScheduleTime;
+    SmartRecoveryTick[i] = GetTimeInMillis();
     client->clientIds = NULL;
 }
 
@@ -4030,26 +4040,22 @@ static int init_screen(ScreenPtr pScreen, int i, Bool gpu)
     return 0;
 }
 
-int
-AddScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
-                           int /*argc */ ,
-                           char **      /*argv */
-          ), int argc, char **argv)
+static int
+AddScreenInternal(Bool (*init)(ScreenPtr, int, char **), int argc, char **argv,
+                  ScreenPtr *screens, int *count, int limit, Bool gpu)
 {
-
-    int i;
+    int i = *count;
     ScreenPtr pScreen;
-    Bool ret;
+    int ret;
 
-    i = screenInfo.numScreens;
-    if (i == MAXSCREENS)
+    if (i == limit)
         return -1;
 
     pScreen = (ScreenPtr) calloc(1, sizeof(ScreenRec));
     if (!pScreen)
         return -1;
 
-    ret = init_screen(pScreen, i, FALSE);
+    ret = init_screen(pScreen, i, gpu);
     if (ret != 0) {
         free(pScreen);
         return ret;
@@ -4062,15 +4068,15 @@ AddScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
        any of the strings pointed to by argv.  They may be passed to
        multiple screens.
      */
-    screenInfo.screens[i] = pScreen;
-    screenInfo.numScreens++;
+    screens[i] = pScreen;
+    (*count)++;
 
-    if (!(*pfnInit) (pScreen, argc, argv)) {
+    if (!(*init) (pScreen, argc, argv)) {
         dixFreeScreenSpecificPrivates(pScreen);
         dixFreePrivates(pScreen->devPrivates, PRIVATE_SCREEN);
         free(pScreen);
-        screenInfo.screens[i] = NULL;
-        screenInfo.numScreens--;
+        screens[i] = NULL;
+        (*count)--;
         return -1;
     }
 
@@ -4080,53 +4086,17 @@ AddScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
 }
 
 int
-AddGPUScreen(Bool (*pfnInit) (ScreenPtr /*pScreen */ ,
-                              int /*argc */ ,
-                              char **      /*argv */
-                              ),
-             int argc, char **argv)
+AddScreen(Bool (*init)(ScreenPtr, int, char **), int argc, char **argv)
 {
-    int i;
-    ScreenPtr pScreen;
-    Bool ret;
+    return AddScreenInternal(init, argc, argv, screenInfo.screens,
+                             &screenInfo.numScreens, MAXSCREENS, FALSE);
+}
 
-    i = screenInfo.numGPUScreens;
-    if (i == MAXGPUSCREENS)
-        return -1;
-
-    pScreen = (ScreenPtr) calloc(1, sizeof(ScreenRec));
-    if (!pScreen)
-        return -1;
-
-    ret = init_screen(pScreen, i, TRUE);
-    if (ret != 0) {
-        free(pScreen);
-        return ret;
-    }
-
-    /* This is where screen specific stuff gets initialized.  Load the
-       screen structure, call the hardware, whatever.
-       This is also where the default colormap should be allocated and
-       also pixel values for blackPixel, whitePixel, and the cursor
-       Note that InitScreen is NOT allowed to modify argc, argv, or
-       any of the strings pointed to by argv.  They may be passed to
-       multiple screens.
-     */
-    screenInfo.gpuscreens[i] = pScreen;
-    screenInfo.numGPUScreens++;
-
-    if (!(*pfnInit) (pScreen, argc, argv)) {
-        dixFreeScreenSpecificPrivates(pScreen);
-        dixFreePrivates(pScreen->devPrivates, PRIVATE_SCREEN);
-        free(pScreen);
-        screenInfo.gpuscreens[i] = NULL;
-        screenInfo.numGPUScreens--;
-        return -1;
-    }
-
-    update_desktop_dimensions();
-
-    return i;
+int
+AddGPUScreen(Bool (*init)(ScreenPtr, int, char **), int argc, char **argv)
+{
+    return AddScreenInternal(init, argc, argv, screenInfo.gpuscreens,
+                             &screenInfo.numGPUScreens, MAXGPUSCREENS, TRUE);
 }
 
 void
@@ -4141,12 +4111,14 @@ RemoveGPUScreen(ScreenPtr pScreen)
         screenInfo.gpuscreens[j] = screenInfo.gpuscreens[j + 1];
         screenInfo.gpuscreens[j]->myNum = j + GPU_SCREEN_OFFSET;
     }
-    screenInfo.numGPUScreens--;
+    screenInfo.gpuscreens[--screenInfo.numGPUScreens] = NULL;
 
     /* this gets freed later in the resource list, but without
      * the screen existing it causes crashes - so remove it here */
     if (pScreen->defColormap)
         FreeResource(pScreen->defColormap, X11_RESTYPE_COLORMAP);
+    dixFreeScreenSpecificPrivates(pScreen);
+    dixFreePrivates(pScreen->devPrivates, PRIVATE_SCREEN);
     free(pScreen);
 
 }

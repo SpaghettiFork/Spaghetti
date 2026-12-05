@@ -61,7 +61,6 @@ typedef RRCrtcPtr (*present_get_crtc_ptr) (WindowPtr window);
 /* Return the current ust/msc for 'crtc'
  */
 typedef int (*present_get_ust_msc_ptr) (RRCrtcPtr crtc, uint64_t *ust, uint64_t *msc);
-typedef int (*present_wnmd_get_ust_msc_ptr) (WindowPtr window, uint64_t *ust, uint64_t *msc);
 
 /* Queue callback on 'crtc' for time 'msc'. Call present_event_notify with 'event_id'
  * at or after 'msc'. Return false if it didn't happen (which might occur if 'crtc'
@@ -70,20 +69,12 @@ typedef int (*present_wnmd_get_ust_msc_ptr) (WindowPtr window, uint64_t *ust, ui
 typedef Bool (*present_queue_vblank_ptr) (RRCrtcPtr crtc,
                                           uint64_t event_id,
                                           uint64_t msc);
-typedef Bool (*present_wnmd_queue_vblank_ptr) (WindowPtr window,
-                                               RRCrtcPtr crtc,
-                                               uint64_t event_id,
-                                               uint64_t msc);
 
 /* Abort pending vblank. The extension is no longer interested in
  * 'event_id' which was to be notified at 'msc'. If possible, the
  * driver is free to de-queue the notification.
  */
 typedef void (*present_abort_vblank_ptr) (RRCrtcPtr crtc, uint64_t event_id, uint64_t msc);
-typedef void (*present_wnmd_abort_vblank_ptr) (WindowPtr window,
-                                               RRCrtcPtr crtc,
-                                               uint64_t event_id,
-                                               uint64_t msc);
 
 /* Flush pending drawing on 'window' to the hardware.
  */
