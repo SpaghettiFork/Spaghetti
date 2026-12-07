@@ -1686,9 +1686,9 @@ ProcSetClipRectangles(ClientPtr client)
         return result;
 
     nr = (client->req_len << 2) - sizeof(xSetClipRectanglesReq);
-    if (nr & 4)
+    if (nr % sizeof(xRectangle))
         return BadLength;
-    nr >>= 3;
+    nr /= sizeof(xRectangle);
     return SetClipRects(pGC, stuff->xOrigin, stuff->yOrigin,
                         nr, (xRectangle *) &stuff[1], (int) stuff->ordering);
 }
