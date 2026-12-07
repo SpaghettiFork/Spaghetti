@@ -6242,6 +6242,11 @@ PickPointer(ClientPtr client)
         }
     }
 
+    /* A disabled ClientPointer has lost its sprite and is no longer usable. */
+    if (client->clientPtr &&
+        (!client->clientPtr->enabled || !client->clientPtr->spriteInfo->sprite))
+        client->clientPtr = NULL;
+
     if (!client->clientPtr) {
         it = inputInfo.devices;
         while (it) {
@@ -6268,6 +6273,7 @@ PickKeyboard(ClientPtr client)
     if (!kbd) {
         ErrorF("[dix] ClientPointer not paired with a keyboard. This "
                "is a bug.\n");
+        kbd = inputInfo.keyboard;
     }
 
     return kbd;
