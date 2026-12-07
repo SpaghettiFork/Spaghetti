@@ -900,3 +900,74 @@ class TestGestureWithInputTestDriver:
         )
         it_conn.sync()
         it_conn.close()
+
+
+class TestClientPointerDisabledMaster:
+    def test_disabled_clientpointer_master_requests(self, xserver, xi_xclient):
+        """
+        A client can set its ClientPointer to a newly created master pointer
+        and then disable that pointer through the "Device Enabled" property.
+        Disabling clears the pointer/keyboard pairing and frees the sprite,
+        but the client's clientPtr still points at the device. PickKeyboard()
+        then returns NULL and core requests such as GetInputFocus and
+        QueryPointer dereference it, killing the server.
+        """
+        conn = xi_xclient
+        opcode = conn.query_extension(Extension.XI).opcode
+
+        add_info = xi.XIAddMasterInfo(name="cp-disabled", send_core=0, enable=1)
+        conn.send_request(
+            xi.XIChangeHierarchyRequest(
+                opcode=opcode,
+                num_changes=1,
+                changes_data=add_info.to_bytes("<"),
+            )
+        )
+        conn.flush_responses(timeout=1.0)
+
+        conn.send_request(
+            xi.XIQueryDeviceRequest(opcode=opcode, deviceid=xi.XIAllDevices)
+        )
+        resp = conn.recv_response(timeout=2.0)
+        ptr_id = find_device(
+            resp, name_prefix="cp-disabled", use=xi.XIMasterPointer
+        )
+        assert ptr_id is not None, "Could not find new master pointer"
+
+        conn.send_request(
+            xi.XISetClientPointerRequest(
+                opcode=opcode, window=0, deviceid=ptr_id
+            )
+        )
+        conn.flush_responses(timeout=1.0)
+        assert xserver.is_alive, "Server crashed setting ClientPointer"
+
+        enabled_atom = conn.intern_atom("Device Enabled")
+        integer_atom = conn.intern_atom("INTEGER")
+        conn.send_request(
+            xi.XChangeDevicePropertyRequest(
+                opcode=opcode,
+                deviceid=ptr_id,
+                property_atom=enabled_atom,
+                type_atom=integer_atom,
+                format=8,
+                mode=xi.PropModeReplace,
+                data=b"\x00",
+                num_items=1,
+            )
+        )
+        conn.flush_responses(timeout=1.0)
+        assert xserver.is_alive, "Server crashed disabling ClientPointer"
+
+        conn.send_request(bytes([43, 0, 1, 0]))
+        reply = conn.recv_response(timeout=2.0)
+        assert isinstance(reply, X11Reply), f"Expected a reply, got {reply}"
+
+        conn.send_request(bytes([104, 0, 1, 0]))
+        conn.send_request(bytes([38, 0, 2, 0]) + struct.pack("<I", conn.root_window))
+        reply = conn.recv_response(timeout=2.0)
+        assert isinstance(reply, X11Reply), f"Expected a reply, got {reply}"
+
+        assert xserver.is_alive, (
+            "Server crashed on core request with disabled ClientPointer"
+        )

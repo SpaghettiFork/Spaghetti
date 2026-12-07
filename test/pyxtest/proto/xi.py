@@ -14,6 +14,7 @@ XGetDeviceProperty = 39
 # XI2 minor opcodes
 XIChangeCursor = 42
 XIChangeHierarchy = 43
+XISetClientPointer = 44
 XISelectEvents = 46
 XIQueryVersion = 47
 XIQueryDevice = 48
@@ -127,6 +128,30 @@ class XIChangeCursorRequest:
             self.cursor,
             self.deviceid,
             0,  # pad
+        )
+
+
+@dataclass
+class XISetClientPointerRequest:
+    """XISetClientPointer request (XI2 minor opcode 44).
+
+    Wire format (xXISetClientPointerReq):
+        opcode(1) + ReqType(1) + length(2) + window(4) + deviceid(2) + pad(2)
+    """
+
+    opcode: int
+    window: int
+    deviceid: int
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        return struct.pack(
+            f"{byte_order}BBH I HH",
+            self.opcode,
+            XISetClientPointer,
+            3,
+            self.window,
+            self.deviceid,
+            0,
         )
 
 
