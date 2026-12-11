@@ -263,6 +263,7 @@ ddxGiveUp(enum ExitCode error)
     vfbScreens = NULL;
     vfbNumScreens = 0;
     defaultScreenInfo.crtcs = NULL;
+    defaultScreenInfo.numCrtcs = 0;
 }
 
 #ifdef __APPLE__
