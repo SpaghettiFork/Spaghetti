@@ -55,8 +55,15 @@ ftrace_write(const char *f, va_list args, const char *phase, unsigned long ctx)
     if (length < 0)
         return;
 
-    if (phase && (size_t) length < sizeof(buf))
-        snprintf(buf + length, sizeof(buf) - length, " (%s_ctx=%lu)", phase, ctx);
+    if (phase && (size_t) length < sizeof(buf)) {
+        int ret = snprintf(buf + length, sizeof(buf) - length,
+                           " (%s_ctx=%lu)", phase, ctx);
+
+        /* Drop a suffix that does not fit completely instead of
+         * emitting a partial fragment. */
+        if (ret < 0 || ret >= (int) (sizeof(buf) - length))
+            buf[length] = '\0';
+    }
 
     fputs(buf, trace_marker_file);
     fflush(trace_marker_file);
