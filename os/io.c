@@ -1157,7 +1157,9 @@ FlushClient(ClientPtr who, OsCommPtr oc, const void *__extraBuf, int extraCount)
             if (notWritten > oco->count)
                 AppendToOutputBuffer(oco, padBuffer, notWritten - oco->count);
 
-            ospoll_listen(server_poll, oc->fd, X_NOTIFY_WRITE);
+            if (!ospoll_listen(server_poll, oc->fd, X_NOTIFY_WRITE))
+                ErrorF("ospoll: could not listen for write events on fd %d\n",
+                       oc->fd);
 
             /* return only the amount explicitly requested */
             return extraCount;
