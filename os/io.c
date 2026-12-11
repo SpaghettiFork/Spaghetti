@@ -731,7 +731,14 @@ NotifyReply(ClientPtr who, const char *buf, int count, int padBytes)
     replyinfo.dataLenBytes = count + padBytes;
     replyinfo.padBytes = padBytes;
     if (who->replyBytesRemaining) { /* still sending data of an earlier reply */
-        who->replyBytesRemaining -= count + padBytes;
+        CARD32 done = (CARD32) (count + padBytes);
+
+        /* Saturate instead of wrapping if accounting ever disagrees
+         * with the committed length; a wrapped value would suppress
+         * start-of-reply tracking for later replies. */
+        who->replyBytesRemaining = done >= who->replyBytesRemaining
+            ? 0
+            : who->replyBytesRemaining - done;
         replyinfo.startOfReply = FALSE;
         replyinfo.bytesRemaining = who->replyBytesRemaining;
         CallCallbacks((&ReplyCallback), (void *) &replyinfo);
@@ -844,7 +851,11 @@ WriteToClient(ClientPtr who, int count, const void *__buf)
 #ifdef DEBUG_COMMUNICATION
     else if (multicount) {
         if (who->replyBytesRemaining) {
-            who->replyBytesRemaining -= (count + padBytes);
+            CARD32 done = (CARD32) (count + padBytes);
+
+            who->replyBytesRemaining = done >= who->replyBytesRemaining
+                ? 0
+                : who->replyBytesRemaining - done;
         }
         else {
             CARD32 replylen;
@@ -944,8 +955,13 @@ ReserveClientOutputSpace(ClientPtr who, int count)
     }
 
     count += padding_for_int32(count);
-    if (count > INT_MAX - oco->count)
+    if (count > INT_MAX - oco->count) {
+        /* The reply cannot fit in any output buffer.  Abort the client
+         * rather than leaving it with a truncated reply stream, matching
+         * the resize-failure path below. */
+        AbortClientOutput(who, oco);
         return NULL;
+    }
 
     needed = oco->count + count;
     end = OutputBufferEnd(oco);
@@ -990,14 +1006,22 @@ CommitClientOutputSpace(ClientPtr who, int count)
     char *buf = (char *) oco->buf + end;
 
     if (count + pad > oco->size - oco->count ||
-        count + pad > oco->size - end)
+        count + pad > oco->size - end) {
+        /* ReserveClientOutputSpace guarantees this exact space, so
+         * reaching here means a caller committed a different amount
+         * than it reserved.  Abort the client rather than silently
+         * dropping the reply, matching resize failure in Reserve.  The
+         * callers ignore the return value, so the abort has to happen
+         * here to avoid a desynchronised reply stream. */
+        AbortClientOutput(who, oco);
         return -1;
+    }
 
     if (pad)
         memset(buf + count, 0, pad);
+    oco->count += count + pad;
     if (_X_UNLIKELY(ReplyCallback))
         NotifyReply(who, buf, count, pad);
-    oco->count += count + pad;
 
     if (FlushCallback)
         CallCallbacks(&FlushCallback, NULL);
