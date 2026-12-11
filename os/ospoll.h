@@ -85,8 +85,9 @@ ospoll_remove(struct ospoll *ospoll, int fd);
  * @param       ospoll          ospoll monitoring fd
  * @param       fd              File descriptor to change
  * @param       events          Additional events to trigger on
+ * @return      FALSE if fd is not being monitored
  */
-void
+Bool
 ospoll_listen(struct ospoll *ospoll, int fd, int xevents);
 
 /**
@@ -95,19 +96,23 @@ ospoll_listen(struct ospoll *ospoll, int fd, int xevents);
  * @param       ospoll          ospoll monitoring fd
  * @param       fd              File descriptor to change
  * @param       events          events to stop triggering on
+ * @return      FALSE if fd is not being monitored
  */
-void
+Bool
 ospoll_mute(struct ospoll *ospoll, int fd, int xevents);
 
 /**
  * Apply additions and removals to the event interest in one lookup.
- * 
+ * A bit present in both masks is removed: mute wins over listen.
+ *
  * @param       ospoll          ospoll monitoring fd
  * @param       fd              File descriptor to change
  * @param       listen          Event mask to add to the current interest
  * @param       mute            Event mask to remove from the current interest
+ * @return      FALSE if fd is not being monitored.  Backend update
+ *              errors are not reported.
  */
-void
+Bool
 ospoll_change_events(struct ospoll *ospoll, int fd, int listen, int mute);
 
 /**

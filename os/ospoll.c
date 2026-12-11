@@ -501,16 +501,16 @@ epoll_mod(struct ospoll *ospoll, struct ospollfd *osfd)
 }
 #endif
 
-void
+Bool
 ospoll_change_events(struct ospoll *ospoll, int fd, int listen, int mute)
 {
     if (!(listen | mute))
-        return;
+        return TRUE;
 
     int pos = ospoll_find(ospoll, fd);
 
     if (pos < 0)
-        return;
+        return FALSE;
 
 #if POLLSET
     struct ospollfd *osfd = &ospoll->fds[pos];
@@ -556,18 +556,19 @@ ospoll_change_events(struct ospoll *ospoll, int fd, int listen, int mute)
     if (mute & X_NOTIFY_WRITE)
         ospoll->fds[pos].events &= ~POLLOUT;
 #endif
+    return TRUE;
 }
 
-void
+Bool
 ospoll_listen(struct ospoll *ospoll, int fd, int xevents)
 {
-    ospoll_change_events(ospoll, fd, xevents, 0);
+    return ospoll_change_events(ospoll, fd, xevents, 0);
 }
 
-void
+Bool
 ospoll_mute(struct ospoll *ospoll, int fd, int xevents)
 {
-    ospoll_change_events(ospoll, fd, 0, xevents);
+    return ospoll_change_events(ospoll, fd, 0, xevents);
 }
 
 

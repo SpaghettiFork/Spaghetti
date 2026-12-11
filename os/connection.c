@@ -613,7 +613,8 @@ ClientReady(int fd, int xevents, void *data)
     if (xevents & X_NOTIFY_READ)
         mark_client_ready(client);
     if (xevents & X_NOTIFY_WRITE) {
-        ospoll_mute(server_poll, fd, X_NOTIFY_WRITE);
+        if (!ospoll_mute(server_poll, fd, X_NOTIFY_WRITE))
+            ErrorF("ospoll: could not mute write events on fd %d\n", fd);
         output_pending_mark(client);
     }
 }
@@ -640,10 +641,16 @@ AllocNewConnection(XtransConnInfo trans_conn, int fd, CARD32 conn_time)
     }
     client->local = ComputeLocalClient(client);
     if (!ospoll_add(server_poll, fd, ospoll_trigger_edge, ClientReady, client)) {
-        /* Return the transport to EstablishNewConnections for rejection. */
-        oc->trans_conn = NULL;
-        CloseDownClient(client);
-        return NullClient;
+        /* A recycled fd number can carry a stale poll entry from a
+         * previous owner.  Clear it and retry once before rejecting. */
+        ospoll_remove(server_poll, fd);
+        if (!ospoll_add(server_poll, fd, ospoll_trigger_edge,
+                        ClientReady, client)) {
+            /* Return the transport to EstablishNewConnections for rejection. */
+            oc->trans_conn = NULL;
+            CloseDownClient(client);
+            return NullClient;
+        }
     }
     set_poll_client(client);
 
@@ -1139,10 +1146,15 @@ set_poll_client(ClientPtr client)
         return;
 
     if (oc->trans_conn) {
-        if (listen_to_client(client))
-            ospoll_listen(server_poll, oc->trans_conn->fd, X_NOTIFY_READ);
-        else
-            ospoll_mute(server_poll, oc->trans_conn->fd, X_NOTIFY_READ);
+        if (listen_to_client(client)) {
+            if (!ospoll_listen(server_poll, oc->trans_conn->fd, X_NOTIFY_READ))
+                ErrorF("ospoll: could not listen for read events on fd %d\n",
+                       oc->trans_conn->fd);
+        }
+        else if (!ospoll_mute(server_poll, oc->trans_conn->fd, X_NOTIFY_READ)) {
+            ErrorF("ospoll: could not mute read events on fd %d\n",
+                   oc->trans_conn->fd);
+        }
     }
 }
 

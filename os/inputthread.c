@@ -340,18 +340,28 @@ InputThreadDoWork(void *arg)
             inputThreadInfo->changed = FALSE;
             xorg_list_for_each_entry_safe(dev, tmp, &inputThreadInfo->devs, node) {
                 switch (dev->state) {
-                case device_state_added:
-                    if (!ospoll_add(inputThreadInfo->fds, dev->fd,
-                                    ospoll_trigger_level, InputReady, dev)) {
+                case device_state_added: {
+                    Bool monitored = ospoll_add(inputThreadInfo->fds, dev->fd,
+                                                ospoll_trigger_level,
+                                                InputReady, dev);
+
+                    if (monitored)
+                        monitored = ospoll_listen(inputThreadInfo->fds,
+                                                  dev->fd, X_NOTIFY_READ);
+                    if (!monitored) {
                         ErrorF("input-thread: could not monitor device %d\n",
                                dev->fd);
+                        /* Remove in case add succeeded but listen
+                         * failed, so no entry points at the freed
+                         * device.  No-op if add itself failed. */
+                        ospoll_remove(inputThreadInfo->fds, dev->fd);
                         xorg_list_del(&dev->node);
                         free(dev);
                     } else {
-                        ospoll_listen(inputThreadInfo->fds, dev->fd, X_NOTIFY_READ);
                         dev->state = device_state_running;
                     }
                     break;
+                }
                 case device_state_running:
                     break;
                 case device_state_removed:
@@ -446,7 +456,8 @@ InputThreadPreInit(void)
     if (!ospoll_add(inputThreadInfo->fds, hotplugPipeRead,
                     ospoll_trigger_level, InputThreadPipeNotify, NULL))
         FatalError("input-thread: could not monitor the hotplug pipe\n");
-    ospoll_listen(inputThreadInfo->fds, hotplugPipeRead, X_NOTIFY_READ);
+    if (!ospoll_listen(inputThreadInfo->fds, hotplugPipeRead, X_NOTIFY_READ))
+        FatalError("input-thread: could not listen on the hotplug pipe\n");
 
 #ifndef __linux__ /* Linux does not deal well with renaming the main thread */
 #if defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID)
