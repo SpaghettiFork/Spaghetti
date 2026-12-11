@@ -904,7 +904,7 @@ XkbFilterEvents(ClientPtr client, int nEvents, xEvent *xE)
     if (!dev)
         dev = PickKeyboard(client);
 
-    if (!dev->key)
+    if (!dev || !dev->key)
         return;
 
     xkbi = dev->key->xkbInfo;
