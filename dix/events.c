@@ -6268,7 +6268,9 @@ DeviceIntPtr
 PickKeyboard(ClientPtr client)
 {
     DeviceIntPtr ptr = PickPointer(client);
-    DeviceIntPtr kbd = GetMaster(ptr, MASTER_KEYBOARD);
+    /* PickPointer can return NULL when no usable master pointer exists,
+     * and GetMaster does not accept a NULL device. */
+    DeviceIntPtr kbd = ptr ? GetMaster(ptr, MASTER_KEYBOARD) : NULL;
 
     if (!kbd) {
         ErrorF("[dix] ClientPointer not paired with a keyboard. This "

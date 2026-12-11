@@ -114,6 +114,8 @@ struct external_test {
     struct external_fixture fixture;
     ClientRec server;
     DeviceIntRec keyboard;
+    SpriteInfoRec keyboardSpriteInfo;
+    SpriteRec keyboardSprite;
     LocalClientCredRec credentials;
     int group;
     RESTYPE type;
@@ -236,6 +238,12 @@ external_test_events(struct external_test *test, ClientPtr client)
         CARD32 payload[EXTERNAL_TEST_PAYLOAD_WORDS];
     } generic = { .header = { .type = GenericEvent,
                               .length = EXTERNAL_TEST_PAYLOAD_WORDS } };
+
+    /* PickPointer drops a disabled ClientPointer or one without a
+     * sprite, so give the fake keyboard a usable sprite state. */
+    test->keyboard.enabled = TRUE;
+    test->keyboard.spriteInfo = &test->keyboardSpriteInfo;
+    test->keyboardSpriteInfo.sprite = &test->keyboardSprite;
 
     client->clientPtr = &test->keyboard;
     client->sequence = 1;
