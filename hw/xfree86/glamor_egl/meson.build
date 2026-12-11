@@ -16,6 +16,7 @@ glamoregl_lib = shared_module(
         gbm_dep,
     ],
     link_with: [ glamor ],
+	name_suffix: module_suffix,
     install: true,
     install_dir: module_dir,
 )
