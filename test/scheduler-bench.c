@@ -1,5 +1,19 @@
 /* SPDX-License-Identifier: MIT */
 
+/*
+ * Manual scheduler benchmark, driven via simple-xinit against Xvfb.
+ *
+ * Caveats: the probe thread shares this process with the worker
+ * threads, so probe wake-up latency includes local OS scheduling
+ * contention on top of server queueing.  The measurement window is
+ * fixed (duration_ms), so the elapsed time meson records for the
+ * benchmark entries carries no scheduler signal; the printed
+ * percentiles, fill rate, and fairness values are the measurement.
+ * Probe slots skipped during a stall are reported both as measured
+ * samples and as a slot-based p95 that counts each missed slot at
+ * one probe interval (a lower bound for those slots).
+ */
+
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -28,6 +42,7 @@ struct worker {
     xcb_gcontext_t gc;
     uint64_t start;
     uint64_t completed;
+    int index;
     bool bursty;
     bool failed;
 };
@@ -90,7 +105,7 @@ init_worker(struct worker *worker)
 {
     int screen_number;
     worker->connection = xcb_connect(NULL, &screen_number);
-    if (xcb_connection_has_error(worker->connection))
+    if (!worker->connection || xcb_connection_has_error(worker->connection))
         return false;
 
     xcb_screen_iterator_t screen =
@@ -118,7 +133,10 @@ run_worker(void *arg)
     for (uint64_t now = now_ns(); now < end; now = now_ns()) {
         if (worker->bursty) {
             uint64_t burst = (uint64_t) burst_ms * ns_per_ms;
-            uint64_t phase = (now - worker->start) % (2 * burst);
+            /* Offset each worker by a share of the burst length so the
+             * workers do not all burst in the same phase. */
+            uint64_t offset = (uint64_t) worker->index * burst / worker_count;
+            uint64_t phase = (now - worker->start + offset) % (2 * burst);
 
             if (phase >= burst) {
                 uint64_t next = now + 2 * burst - phase;
@@ -134,8 +152,9 @@ run_worker(void *arg)
             worker->failed = true;
             break;
         }
-        if (now_ns() <= end)
-            worker->completed += batch_size;
+        /* Count every batch that started inside the window, even if
+         * its round trip finishes just past the end. */
+        worker->completed += batch_size;
     }
     return NULL;
 }
@@ -155,7 +174,7 @@ main(int argc, char **argv)
     struct worker workers[worker_count] = {0};
     pthread_t threads[worker_count];
     uint64_t samples[sample_count];
-    xcb_connection_t *probe = xcb_connect(NULL, NULL);
+    xcb_connection_t *probe;
     bool bursty = argc == 2 && strcmp(argv[1], "bursty") == 0;
     bool loaded = bursty || (argc == 2 && strcmp(argv[1], "loaded") == 0);
     int count = loaded ? worker_count : 0;
@@ -167,8 +186,11 @@ main(int argc, char **argv)
 
     if (argc != 2 || (!loaded && strcmp(argv[1], "idle") != 0)) {
         fprintf(stderr, "usage: %s idle|loaded|bursty\n", argv[0]);
-        goto done;
+        return EXIT_FAILURE;
     }
+    probe = xcb_connect(NULL, NULL);
+    if (!probe || xcb_connection_has_error(probe))
+        goto done;
     if (!round_trip(probe))
         goto done;
     for (int i = 0; i < count; i++) {
@@ -180,6 +202,7 @@ main(int argc, char **argv)
     uint64_t start = now_ns() + (uint64_t) probe_interval_ms * ns_per_ms;
     for (int i = 0; i < count; i++) {
         workers[i].start = start;
+        workers[i].index = i;
         workers[i].bursty = bursty;
         if (pthread_create(&threads[i], NULL, run_worker, &workers[i]) != 0)
             goto done;
@@ -188,7 +211,8 @@ main(int argc, char **argv)
 
     uint64_t interval = (uint64_t) probe_interval_ms * ns_per_ms;
     uint64_t end = start + (uint64_t) duration_ms * ns_per_ms;
-    for (uint64_t deadline = start; deadline < end; deadline += interval) {
+    /* Start probing one interval in, excluding worker startup. */
+    for (uint64_t deadline = start + interval; deadline < end; deadline += interval) {
         wait_until(deadline);
         for (int i = 1; i < probe_batch_size; i++)
             xcb_no_operation(probe);
@@ -210,11 +234,24 @@ main(int argc, char **argv)
         sum_squares += (double) workers[i].completed * workers[i].completed;
     }
     if (status == EXIT_SUCCESS && measured) {
+        /* Slots total sample_count - 1 after the warmup interval.  A
+         * missed slot took at least one interval, so count it as one
+         * interval for a slot-based p95 lower bound.  Percentile
+         * indices are nearest-rank. */
+        int slots = sample_count - 1;
+        int missed = slots - measured;
+        uint64_t slot_samples[sample_count];
+
         qsort(samples, measured, sizeof(samples[0]), compare_samples);
-        printf("%s probes=%d missed=%d p50_ms=%.3f p95_ms=%.3f max_ms=%.3f\n",
-               argv[1], measured, sample_count - measured,
+        memcpy(slot_samples, samples, measured * sizeof(samples[0]));
+        for (int i = 0; i < missed; i++)
+            slot_samples[measured + i] = (uint64_t) probe_interval_ms * ns_per_ms;
+        qsort(slot_samples, slots, sizeof(slot_samples[0]), compare_samples);
+        printf("%s probes=%d missed=%d p50_ms=%.3f p95_ms=%.3f slot_p95_ms=%.3f max_ms=%.3f\n",
+               argv[1], measured, missed,
                samples[(measured + 1) / 2 - 1] / (double) ns_per_ms,
                samples[(95 * measured + 99) / 100 - 1] / (double) ns_per_ms,
+               slot_samples[(95 * slots + 99) / 100 - 1] / (double) ns_per_ms,
                samples[measured - 1] / (double) ns_per_ms);
         if (loaded) {
             printf("fill_requests_per_second=%.0f jain_fairness=%.4f worker_requests=",
@@ -231,6 +268,7 @@ main(int argc, char **argv)
     for (int i = 0; i < count; i++)
         if (workers[i].connection)
             xcb_disconnect(workers[i].connection);
-    xcb_disconnect(probe);
+    if (probe)
+        xcb_disconnect(probe);
     return status;
 }

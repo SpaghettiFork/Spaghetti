@@ -11,6 +11,11 @@ xcb_dri3_dep = dependency('xcb-dri3', required: false)
 xcb_sync_dep = dependency('xcb-sync', required: false)
 xcb_shm_dep = dependency('xcb-shm', required: false)
 
+# The scheduler benchmark entries are completion smoke checks only:
+# each run has a fixed measurement window, so the elapsed time meson
+# records carries no scheduler signal.  The printed percentiles, fill
+# rate, and fairness values are the measurement; aggregate repeated
+# manual runs with scripts/scheduler-bench-aggregate.py.
 if xcb_dep.found() and get_option('xvfb') and host_machine.system() != 'windows'
     scheduler_bench = executable('scheduler-bench', 'scheduler-bench.c',
                                  dependencies: [xcb_dep, dependency('threads')])
