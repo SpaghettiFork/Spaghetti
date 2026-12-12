@@ -7,7 +7,7 @@ import time
 
 import pytest
 from proto import glx
-from xclient import BadMatch, Extension, X11Error, X11Reply
+from xclient import Extension, X11Error, X11Errors, X11Reply
 
 # The initial context tag array size in GlxAllocContextTag is 16.
 INITIAL_TAG_SLOTS = 16
@@ -459,7 +459,7 @@ def test_make_current_keeps_previous_binding_on_error(glx_xclient):
     )
     error = xclient.recv_response()
     assert isinstance(error, X11Error), error
-    assert error.error_code == BadMatch
+    assert error == X11Errors.BadMatch
 
     xclient.send_request(
         glx.MakeCurrentRequest(
