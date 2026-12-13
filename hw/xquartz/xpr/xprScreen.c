@@ -464,7 +464,7 @@ xprUpdateScreen(ScreenPtr pScreen)
 
     AppleWMSetScreenOrigin(pScreen->root);
 
-    RootlessRepositionWindows(pScreen);
+    RootlessMoveWindows(pScreen);
     RootlessUpdateScreenPixmap(pScreen);
 }
 
