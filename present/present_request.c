@@ -23,6 +23,27 @@
 #include "present_priv.h"
 #include "randrstr_priv.h"
 #include <protocol-versions.h>
+#include <string.h>
+
+/*
+ * The CARD64 fields of Present requests (target_msc, divisor, remainder,
+ * acquire_point, release_point) are 8-byte aligned within the request, but
+ * a request is only 4-byte aligned in the client's buffer. On LP64
+ * strict-alignment machines a direct 64-bit access traps with a bus error
+ * whenever the request starts at 4 mod 8. Access these fields byte-wise
+ * from the request buffer: through the typed request pointer the compiler
+ * may assume the struct alignment even in memcpy().
+ */
+#define PRESENT_REQ_FIELD(type, field) \
+    ((char *)client->requestBuffer + offsetof(type, field))
+
+#define PRESENT_SWAP_CARD64(type, field) do { \
+        char *p_ = PRESENT_REQ_FIELD(type, field); \
+        CARD64 v_; \
+        memcpy(&v_, p_, sizeof(v_)); \
+        swapll(&v_); \
+        memcpy(p_, &v_, sizeof(v_)); \
+    } while (0)
 
 static int
 proc_present_query_version(ClientPtr client)
@@ -182,7 +203,17 @@ static int
 proc_present_pixmap(ClientPtr client)
 {
     REQUEST(xPresentPixmapReq);
+    CARD64 target_msc, divisor, remainder;
+
     REQUEST_AT_LEAST_SIZE(xPresentPixmapReq);
+
+    memcpy(&target_msc, PRESENT_REQ_FIELD(xPresentPixmapReq, target_msc),
+           sizeof(target_msc));
+    memcpy(&divisor, PRESENT_REQ_FIELD(xPresentPixmapReq, divisor),
+           sizeof(divisor));
+    memcpy(&remainder, PRESENT_REQ_FIELD(xPresentPixmapReq, remainder),
+           sizeof(remainder));
+
     return proc_present_pixmap_common(client, stuff->window, stuff->pixmap, stuff->serial,
                                       stuff->valid, stuff->update, stuff->x_off, stuff->y_off,
                                       stuff->target_crtc,
@@ -190,8 +221,8 @@ proc_present_pixmap(ClientPtr client)
 #ifdef DRI3
                                       None, None, 0, 0,
 #endif /* DRI3 */
-                                      stuff->options, stuff->target_msc,
-                                      stuff->divisor, stuff->remainder,
+                                      stuff->options, target_msc,
+                                      divisor, remainder,
                                       sizeof (xPresentPixmapReq),
                                       (xPresentNotify *)(stuff + 1));
 }
@@ -201,6 +232,7 @@ proc_present_notify_msc(ClientPtr client)
 {
     REQUEST(xPresentNotifyMSCReq);
     WindowPtr   window;
+    CARD64      target_msc, divisor, remainder;
     int         rc;
 
     REQUEST_SIZE_MATCH(xPresentNotifyMSCReq);
@@ -208,23 +240,30 @@ proc_present_notify_msc(ClientPtr client)
     if (rc != Success)
         return rc;
 
+    memcpy(&target_msc, PRESENT_REQ_FIELD(xPresentNotifyMSCReq, target_msc),
+           sizeof(target_msc));
+    memcpy(&divisor, PRESENT_REQ_FIELD(xPresentNotifyMSCReq, divisor),
+           sizeof(divisor));
+    memcpy(&remainder, PRESENT_REQ_FIELD(xPresentNotifyMSCReq, remainder),
+           sizeof(remainder));
+
     /*
      * Check to see if remainder is sane
      */
-    if (stuff->divisor == 0) {
-        if (stuff->remainder != 0) {
-            client->errorValue = (CARD32) stuff->remainder;
+    if (divisor == 0) {
+        if (remainder != 0) {
+            client->errorValue = (CARD32) remainder;
             return BadValue;
         }
     } else {
-        if (stuff->remainder >= stuff->divisor) {
-            client->errorValue = (CARD32) stuff->remainder;
+        if (remainder >= divisor) {
+            client->errorValue = (CARD32) remainder;
             return BadValue;
         }
     }
 
     return present_notify_msc(window, stuff->serial,
-                              stuff->target_msc, stuff->divisor, stuff->remainder);
+                              target_msc, divisor, remainder);
 }
 
 static int
@@ -291,14 +330,29 @@ proc_present_pixmap_synced (ClientPtr client)
     REQUEST(xPresentPixmapSyncedReq);
     struct dri3_syncobj *acquire_syncobj;
     struct dri3_syncobj *release_syncobj;
+    CARD64 acquire_point, release_point;
+    CARD64 target_msc, divisor, remainder;
 
     REQUEST_AT_LEAST_SIZE(xPresentPixmapSyncedReq);
     VERIFY_DRI3_SYNCOBJ(stuff->acquire_syncobj, acquire_syncobj, DixWriteAccess);
     VERIFY_DRI3_SYNCOBJ(stuff->release_syncobj, release_syncobj, DixWriteAccess);
 
-    if (stuff->acquire_point == 0 || stuff->release_point == 0 ||
+    memcpy(&acquire_point,
+           PRESENT_REQ_FIELD(xPresentPixmapSyncedReq, acquire_point),
+           sizeof(acquire_point));
+    memcpy(&release_point,
+           PRESENT_REQ_FIELD(xPresentPixmapSyncedReq, release_point),
+           sizeof(release_point));
+    memcpy(&target_msc, PRESENT_REQ_FIELD(xPresentPixmapSyncedReq, target_msc),
+           sizeof(target_msc));
+    memcpy(&divisor, PRESENT_REQ_FIELD(xPresentPixmapSyncedReq, divisor),
+           sizeof(divisor));
+    memcpy(&remainder, PRESENT_REQ_FIELD(xPresentPixmapSyncedReq, remainder),
+           sizeof(remainder));
+
+    if (acquire_point == 0 || release_point == 0 ||
         (stuff->acquire_syncobj == stuff->release_syncobj &&
-         stuff->acquire_point >= stuff->release_point))
+         acquire_point >= release_point))
         return BadValue;
 
     return proc_present_pixmap_common(client, stuff->window, stuff->pixmap, stuff->serial,
@@ -306,9 +360,9 @@ proc_present_pixmap_synced (ClientPtr client)
                                       stuff->target_crtc,
                                       None, None,
                                       acquire_syncobj, release_syncobj,
-                                      stuff->acquire_point, stuff->release_point,
-                                      stuff->options, stuff->target_msc,
-                                      stuff->divisor, stuff->remainder,
+                                      acquire_point, release_point,
+                                      stuff->options, target_msc,
+                                      divisor, remainder,
                                       sizeof (xPresentPixmapSyncedReq),
                                       (xPresentNotify *)(stuff + 1));
 }
@@ -362,9 +416,9 @@ sproc_present_pixmap(ClientPtr client)
     swapl(&stuff->wait_fence);
     swapl(&stuff->idle_fence);
     swapl(&stuff->options);
-    swapll(&stuff->target_msc);
-    swapll(&stuff->divisor);
-    swapll(&stuff->remainder);
+    PRESENT_SWAP_CARD64(xPresentPixmapReq, target_msc);
+    PRESENT_SWAP_CARD64(xPresentPixmapReq, divisor);
+    PRESENT_SWAP_CARD64(xPresentPixmapReq, remainder);
 
     SwapRestL(stuff);
 
@@ -378,9 +432,9 @@ sproc_present_notify_msc(ClientPtr client)
     REQUEST_SIZE_MATCH(xPresentNotifyMSCReq);
 
     swapl(&stuff->window);
-    swapll(&stuff->target_msc);
-    swapll(&stuff->divisor);
-    swapll(&stuff->remainder);
+    PRESENT_SWAP_CARD64(xPresentNotifyMSCReq, target_msc);
+    PRESENT_SWAP_CARD64(xPresentNotifyMSCReq, divisor);
+    PRESENT_SWAP_CARD64(xPresentNotifyMSCReq, remainder);
     return (*proc_present_vector[stuff->presentReqType]) (client);
 }
 
@@ -428,14 +482,14 @@ sproc_present_pixmap_synced(ClientPtr client)
 
     swapl(&stuff->acquire_syncobj);
     swapl(&stuff->release_syncobj);
-    swapll(&stuff->acquire_point);
-    swapll(&stuff->release_point);
+    PRESENT_SWAP_CARD64(xPresentPixmapSyncedReq, acquire_point);
+    PRESENT_SWAP_CARD64(xPresentPixmapSyncedReq, release_point);
 
     swapl(&stuff->options);
 
-    swapll(&stuff->target_msc);
-    swapll(&stuff->divisor);
-    swapll(&stuff->remainder);
+    PRESENT_SWAP_CARD64(xPresentPixmapSyncedReq, target_msc);
+    PRESENT_SWAP_CARD64(xPresentPixmapSyncedReq, divisor);
+    PRESENT_SWAP_CARD64(xPresentPixmapSyncedReq, remainder);
     return (*proc_present_vector[stuff->presentReqType]) (client);
 }
 #endif /* DRI3 */

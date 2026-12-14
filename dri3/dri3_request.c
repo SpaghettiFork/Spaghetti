@@ -21,6 +21,7 @@
  */
 
 #include "dri3_priv.h"
+#include <string.h>
 #include <syncsrv.h>
 #include <unistd.h>
 #include <xace.h>
@@ -422,6 +423,7 @@ proc_dri3_pixmap_from_buffers(ClientPtr client)
     ScreenPtr screen;
     WindowPtr window;
     PixmapPtr pixmap;
+    CARD64 modifier;
     int rc;
     int i;
 
@@ -478,12 +480,25 @@ proc_dri3_pixmap_from_buffers(ClientPtr client)
     offsets[2] = stuff->offset2;
     offsets[3] = stuff->offset3;
 
+    /*
+     * The CARD64 modifier is 8-byte aligned within the request, but a
+     * request is only 4-byte aligned in the client's buffer: on LP64
+     * strict-alignment machines a direct 64-bit load traps with a bus
+     * error whenever the request starts at 4 mod 8. Read it byte-wise
+     * from the request buffer: through the typed request pointer the
+     * compiler may assume the struct alignment even in memcpy().
+     */
+    memcpy(&modifier,
+           (char *)client->requestBuffer +
+           offsetof(xDRI3PixmapFromBuffersReq, modifier),
+           sizeof(modifier));
+
     rc = dri3_pixmap_from_fds(&pixmap, screen,
                               stuff->num_buffers, fds,
                               stuff->width, stuff->height,
                               strides, offsets,
                               stuff->depth, stuff->bpp,
-                              stuff->modifier);
+                              modifier);
 
     for (i = 0; i < stuff->num_buffers; i++)
         close (fds[i]);
@@ -738,6 +753,8 @@ static int _X_COLD
 sproc_dri3_pixmap_from_buffers(ClientPtr client)
 {
     REQUEST(xDRI3PixmapFromBuffersReq);
+    CARD64 modifier;
+
     REQUEST_SIZE_MATCH(xDRI3PixmapFromBuffersReq);
     swapl(&stuff->pixmap);
     swapl(&stuff->window);
@@ -751,7 +768,18 @@ sproc_dri3_pixmap_from_buffers(ClientPtr client)
     swapl(&stuff->offset2);
     swapl(&stuff->stride3);
     swapl(&stuff->offset3);
-    swapll(&stuff->modifier);
+
+    /* Byte-wise swap through the request buffer, as in
+     * proc_dri3_pixmap_from_buffers. */
+    memcpy(&modifier,
+           (char *)client->requestBuffer +
+           offsetof(xDRI3PixmapFromBuffersReq, modifier),
+           sizeof(modifier));
+    swapll(&modifier);
+    memcpy((char *)client->requestBuffer +
+           offsetof(xDRI3PixmapFromBuffersReq, modifier),
+           &modifier, sizeof(modifier));
+
     return (*proc_dri3_vector[stuff->dri3ReqType]) (client);
 }
 
