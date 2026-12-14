@@ -182,7 +182,6 @@ class TestXIPassiveGrab:
         )
         xi_xclient.send_request(req)
         resp = xi_xclient.recv_response(timeout=2.0)
-        time.sleep(0.5)
 
         assert xserver.is_alive, (
             "Server crashed - XIPassiveUngrabDevice modifier OOB write: "
@@ -218,7 +217,7 @@ class TestXIPassiveGrab:
         wid = conn.create_window()
         req = x11.MapWindowRequest(window=wid)
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # 2. Create a new master device pair "uaf"
         add_info = xi.XIAddMasterInfo(name="uaf", send_core=1, enable=1)
@@ -228,7 +227,7 @@ class TestXIPassiveGrab:
             changes_data=add_info.to_bytes("<"),
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=1.0)
+        conn.sync()
 
         req = xi.XIQueryDeviceRequest(opcode=opcode, deviceid=xi.XIAllDevices)
         conn.send_request(req)
@@ -249,7 +248,7 @@ class TestXIPassiveGrab:
             modifiers=0x8000,  # AnyModifier
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # 4. Remove the master device - this frees the device struct
         rem_info = xi.XIRemoveMasterInfo(
@@ -262,7 +261,7 @@ class TestXIPassiveGrab:
             changes_data=rem_info.to_bytes("<"),
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=1.0)
+        conn.sync()
 
         # 6. Warp the pointer into the grab window to trigger
         #    CheckMotion -> ActivateEnterGrab -> CheckPassiveGrab -> UAF
@@ -272,9 +271,7 @@ class TestXIPassiveGrab:
             dst_y=50,
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
-
-        time.sleep(0.5)
+        conn.sync()
 
         assert xserver.is_alive, (
             "Server crashed - passive grab modifierDevice "
@@ -744,7 +741,7 @@ class TestXIBarrier:
             )
             conn.send_request(req)
             barriers.append(bid)
-        conn.flush_responses(timeout=1.0)
+        conn.sync()
 
         # Release all barriers by sending XIBarrierReleasePointer
         # with eventid=1 (matching the initial barrier_event_id).
@@ -754,7 +751,7 @@ class TestXIBarrier:
             barriers=[(xi.VirtualCorePointer, bid, 1) for bid in barriers],
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # Position the pointer to the left of the barriers
         req = x11.WarpPointerRequest(
@@ -763,7 +760,7 @@ class TestXIBarrier:
             dst_y=2000,
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # Use xtest to generate relative pointer motion
         # crossing the barrier line at x=500 (motion dx=+500).
@@ -776,9 +773,7 @@ class TestXIBarrier:
             root_y=0,
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
-
-        time.sleep(0.5)
+        conn.sync()
 
         assert xserver.is_alive, (
             "Server crashed - barrier leave event buffer overflow (ZDI-CAN-31938)"

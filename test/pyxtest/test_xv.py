@@ -71,7 +71,7 @@ class TestXvShmPutImage:
         wid = xclient.create_window(width=64, height=64)
         gcid = xclient.alloc_id()
         xclient.send_request(x11.CreateGCRequest(cid=gcid, drawable=wid))
-        xclient.flush_responses(timeout=0.2)
+        xclient.sync()
 
         shm_ext = xclient.query_extension(Extension.MIT_SHM)
         if not shm_ext:
@@ -135,7 +135,7 @@ class TestXvPutImage:
         wid = xclient.create_window(width=64, height=64)
         gcid = xclient.alloc_id()
         xclient.send_request(x11.CreateGCRequest(cid=gcid, drawable=wid))
-        xclient.flush_responses(timeout=0.2)
+        xclient.sync()
 
         # Header-only PutImage (40 bytes / 10 words) — the pre-fix
         # overflow path accepted this for NV12 43690x65534.

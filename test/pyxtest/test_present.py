@@ -2,8 +2,6 @@
 #
 # Tests for Present extension.
 
-import time
-
 import pytest
 from proto import present, sync, x11
 from xclient import Extension, X11Error, X11Errors
@@ -193,7 +191,7 @@ class TestPresentNotify:
             initially_triggered=0,
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # PresentPixmap on winA with notify targeting winB and an
         # untriggered wait_fence. The fence prevents the vblank from
@@ -208,22 +206,20 @@ class TestPresentNotify:
             notifies=[notify],
         )
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # Destroy winB: present_clear_window_notifies runs, but
         # without the fix it does not unlink the notify node.
         req = x11.DestroyWindowRequest(window=win_b)
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
+        conn.sync()
 
         # Destroy winA: triggers vblank teardown which calls
         # present_destroy_notifies -> xorg_list_del on the dangling
         # node -> UAF write.
         req = x11.DestroyWindowRequest(window=win_a)
         conn.send_request(req)
-        conn.flush_responses(timeout=0.5)
-
-        time.sleep(0.5)
+        conn.sync()
 
         assert xserver.is_alive, (
             "Server crashed - Present cross-window notify "

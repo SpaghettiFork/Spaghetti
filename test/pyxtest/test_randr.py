@@ -97,7 +97,7 @@ class TestRandROutputProperty:
             data=initial_data,
         )
         xclient.send_request(req)
-        xclient.flush_responses(timeout=0.5)
+        xclient.sync()
 
         # Step 2: Prepend values [1, 2]
         prepend_data = struct.pack("<II", 1, 2)
@@ -111,7 +111,7 @@ class TestRandROutputProperty:
             data=prepend_data,
         )
         xclient.send_request(req)
-        xclient.flush_responses(timeout=0.5)
+        xclient.sync()
 
         assert xserver.is_alive, (
             "Server crashed - OOB write in RRChangeOutputProperty prepend (CVE-2023-5367)"
