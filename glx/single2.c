@@ -28,6 +28,7 @@
  * Silicon Graphics, Inc.
  */
 
+#include <GL/gl.h>
 #ifdef HAVE_DIX_CONFIG_H
 #include <dix-config.h>
 #endif
@@ -241,12 +242,11 @@ __glXDisp_Finish(__GLXclientState * cl, GLbyte * pc)
         return error;
     }
 
-    /* Do a local glFinish */
-    glFinish();
-
     /* Make the results visible to X requests, as glXWaitGL does. */
     if (cx->drawPriv && cx->drawPriv->waitGL) {
         (*cx->drawPriv->waitGL) (cx->drawPriv);
+    } else {
+    	glFinish();
     }
 
     /* Send empty reply packet to indicate finish is finished */
