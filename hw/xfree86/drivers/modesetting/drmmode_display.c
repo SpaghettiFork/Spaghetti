@@ -654,8 +654,6 @@ drmmode_crtc_flip(xf86CrtcPtr crtc, uint32_t fb_id, int x, int y,
 int
 drmmode_bo_destroy(drmmode_ptr drmmode, drmmode_bo *bo)
 {
-    int ret;
-
 #ifdef HAVE_GBM
     if (bo->gbm) {
         gbm_bo_destroy(bo->gbm);
@@ -663,11 +661,8 @@ drmmode_bo_destroy(drmmode_ptr drmmode, drmmode_bo *bo)
     }
 #endif
 
-    if (bo->dumb) {
-        ret = dumb_bo_destroy(drmmode->fd, bo->dumb);
-        if (ret == 0)
-            bo->dumb = NULL;
-    }
+    dumb_bo_destroy(bo->dumb);
+    bo->dumb = NULL;
 
     return 0;
 }
@@ -858,18 +853,15 @@ drmmode_SetSlaveBO(PixmapPtr ppix,
     msPixmapPrivPtr ppriv = msGetPixmapPriv(drmmode, ppix);
 
     if (fd_handle == -1) {
-        dumb_bo_destroy(drmmode->fd, ppriv->backing_bo);
+        dumb_bo_destroy(ppriv->backing_bo);
         ppriv->backing_bo = NULL;
         return TRUE;
     }
 
     ppriv->backing_bo =
-        dumb_get_bo_from_fd(drmmode->fd, fd_handle, pitch, size);
-    if (!ppriv->backing_bo)
-        return FALSE;
-
+        dumb_bo_from_fd(drmmode->fd, fd_handle, pitch, size);
     close(fd_handle);
-    return TRUE;
+    return ppriv->backing_bo != NULL;
 }
 
 static Bool
@@ -1830,42 +1822,54 @@ drmmode_set_target_scanout_pixmap_cpu(xf86CrtcPtr crtc, PixmapPtr ppix,
 {
     drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
     drmmode_ptr drmmode = drmmode_crtc->drmmode;
-    msPixmapPrivPtr ppriv;
-    void *ptr;
+    msPixmapPrivPtr ppriv = NULL;
+    DamagePtr damage = NULL;
+    void *ptr = NULL;
 
-    if (*target) {
-        ppriv = msGetPixmapPriv(drmmode, *target);
-        drmModeRmFB(drmmode->fd, ppriv->fb_id);
-        ppriv->fb_id = 0;
-        if (ppriv->secondary_damage) {
-            DamageUnregister(ppriv->secondary_damage);
-            ppriv->secondary_damage = NULL;
-        }
-        *target = NULL;
-    }
-
-    if (!ppix)
+    if (*target == ppix)
         return TRUE;
 
-    ppriv = msGetPixmapPriv(drmmode, ppix);
-    if (!ppriv->secondary_damage) {
-        ppriv->secondary_damage = DamageCreate(NULL, NULL,
-                                           DamageReportNone,
-                                           TRUE,
-                                           crtc->randr_crtc->pScreen,
-                                           NULL);
-    }
-    ptr = drmmode_map_secondary_bo(drmmode, ppriv);
-    ppix->devPrivate.ptr = ptr;
-    DamageRegister(&ppix->drawable, ppriv->secondary_damage);
+    if (ppix) {
+        ppriv = msGetPixmapPriv(drmmode, ppix);
+        if (!ppriv->backing_bo)
+            return FALSE;
 
-    if (ppriv->fb_id == 0) {
-        drmModeAddFB(drmmode->fd, ppix->drawable.width,
-                     ppix->drawable.height,
-                     ppix->drawable.depth,
-                     ppix->drawable.bitsPerPixel,
-                     ppix->devKind, ppriv->backing_bo->handle, &ppriv->fb_id);
+        ptr = drmmode_map_secondary_bo(drmmode, ppriv);
+        if (!ptr)
+            return FALSE;
+
+        damage = DamageCreate(NULL, NULL, DamageReportNone, TRUE,
+                              crtc->randr_crtc->pScreen, NULL);
+        if (!damage)
+            return FALSE;
+
+        if (!ppriv->fb_id &&
+            drmModeAddFB(drmmode->fd, ppix->drawable.width,
+                         ppix->drawable.height, ppix->drawable.depth,
+                         ppix->drawable.bitsPerPixel, ppix->devKind,
+                         ppriv->backing_bo->handle, &ppriv->fb_id)) {
+            DamageDestroy(damage);
+            return FALSE;
+        }
     }
+
+    if (*target) {
+        msPixmapPrivPtr old = msGetPixmapPriv(drmmode, *target);
+
+        drmModeRmFB(drmmode->fd, old->fb_id);
+        old->fb_id = 0;
+        if (old->secondary_damage) {
+            DamageDestroy(old->secondary_damage);
+            old->secondary_damage = NULL;
+        }
+    }
+
+    if (ppix) {
+        ppix->devPrivate.ptr = ptr;
+        ppriv->secondary_damage = damage;
+        DamageRegister(&ppix->drawable, damage);
+    }
+
     *target = ppix;
     return TRUE;
 }
@@ -1986,10 +1990,11 @@ drmmode_shadow_fb_create(xf86CrtcPtr crtc, void *data, int width, int height,
     drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
     drmmode_ptr drmmode = drmmode_crtc->drmmode;
     uint32_t pitch;
-    PixmapPtr pixmap;
+    PixmapPtr pixmap = NULL;
     void *pPixData = NULL;
+    Bool own_data = !data;
 
-    if (!data) {
+    if (own_data) {
         data = drmmode_shadow_fb_allocate(crtc, width, height, bo, fb_id);
         if (!data) {
             xf86DrvMsg(scrn->scrnIndex, X_ERROR,
@@ -2001,7 +2006,7 @@ drmmode_shadow_fb_create(xf86CrtcPtr crtc, void *data, int width, int height,
     if (!drmmode_bo_has_bo(bo)) {
         xf86DrvMsg(scrn->scrnIndex, X_ERROR,
                    "Couldn't allocate shadow pixmap for CRTC\n");
-        return NULL;
+        goto fail;
     }
 
     pPixData = drmmode_bo_map(drmmode, bo);
@@ -2017,12 +2022,17 @@ drmmode_shadow_fb_create(xf86CrtcPtr crtc, void *data, int width, int height,
     if (pixmap == NULL) {
         xf86DrvMsg(scrn->scrnIndex, X_ERROR,
                    "Couldn't allocate shadow pixmap for CRTC\n");
-        return NULL;
+        goto fail;
     }
 
-    drmmode_set_pixmap_bo(drmmode, pixmap, bo);
+    if (!drmmode_set_pixmap_bo(drmmode, pixmap, bo))
+        goto fail;
 
     return pixmap;
+
+ fail:
+    drmmode_shadow_fb_destroy(crtc, pixmap, own_data ? data : NULL, bo, fb_id);
+    return NULL;
 }
 
 static PixmapPtr
@@ -3035,9 +3045,8 @@ drmmode_output_set_property(xf86OutputPtr output, Atom property,
                 return FALSE;
             val = *(uint32_t *) value->data;
 
-            drmModeConnectorSetProperty(drmmode->fd, drmmode_output->output_id,
-                                        p->mode_prop->prop_id, (uint64_t) val);
-            return TRUE;
+            return drmModeConnectorSetProperty(drmmode->fd, drmmode_output->output_id,
+                                               p->mode_prop->prop_id, (uint64_t) val) == 0;
         }
         else if (p->mode_prop->flags & DRM_MODE_PROP_ENUM) {
             Atom atom;
@@ -3054,13 +3063,13 @@ drmmode_output_set_property(xf86OutputPtr output, Atom property,
             /* search for matching name string, then set its value down */
             for (j = 0; j < p->mode_prop->count_enums; j++) {
                 if (!strcmp(p->mode_prop->enums[j].name, name)) {
-                    drmModeConnectorSetProperty(drmmode->fd,
-                                                drmmode_output->output_id,
-                                                p->mode_prop->prop_id,
-                                                p->mode_prop->enums[j].value);
-                    return TRUE;
+                    return drmModeConnectorSetProperty(drmmode->fd,
+                                                       drmmode_output->output_id,
+                                                       p->mode_prop->prop_id,
+                                                       p->mode_prop->enums[j].value) == 0;
                 }
             }
+            return FALSE;
         }
     }
 
@@ -4363,7 +4372,7 @@ drmmode_free_bos(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
         xf86CrtcPtr crtc = xf86_config->crtc[i];
         drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
 
-        dumb_bo_destroy(drmmode->fd, drmmode_crtc->cursor.bo);
+        dumb_bo_destroy(drmmode_crtc->cursor.bo);
         drmmode_destroy_tearfree_shadow(crtc);
     }
 }
@@ -4409,14 +4418,14 @@ drmmode_get_default_bpp(ScrnInfoPtr pScrn, drmmode_ptr drmmode, int *depth,
 
     if (ret) {
         *bpp = 24;
-        dumb_bo_destroy(drmmode->fd, bo);
+        dumb_bo_destroy(bo);
         goto out;
     }
 
     drmModeRmFB(drmmode->fd, fb_id);
     *bpp = 32;
 
-    dumb_bo_destroy(drmmode->fd, bo);
+    dumb_bo_destroy(bo);
  out:
     drmModeFreeResources(mode_res);
     return;
