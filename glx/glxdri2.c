@@ -645,7 +645,14 @@ __glXDRIscreenCreateDrawable(ClientPtr client,
     private->driDrawable =
         (*driScreen->dri2->createNewDrawable) (driScreen->driScreen,
                                                config->driConfig, private);
-    return &private->base;
+    if (private->driDrawable == NULL) {
+        FreeResource(private->dri2_id, FALSE);
+        __glXDrawableRelease(&private->base);
+        free(private);
+        return NULL;
+    } else {
+        return &private->base;
+    }
 }
 
 static __DRIbuffer *
