@@ -109,7 +109,14 @@ struct soft2d_access_buffer {
     Bool started;
 };
 
-#define SOFT2D_MAX_ACCESS_BUFFERS 6
+#define SOFT2D_ACCESS_BUFFERS_PER_PICTURE 2
+#define SOFT2D_ACCESS_PICTURES 3
+
+#define SOFT2D_MAX_ACCESS_BUFFERS \
+    (SOFT2D_ACCESS_PICTURES * SOFT2D_ACCESS_BUFFERS_PER_PICTURE)
+
+_Static_assert(SOFT2D_MAX_ACCESS_BUFFERS >= 6,
+               "Composite needs src, mask, and dst plus their alpha maps");
 
 struct soft2d_access {
     struct soft2d_access *previous;
