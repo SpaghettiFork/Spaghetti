@@ -29,6 +29,9 @@
  *   Aaron Plattner <aplattner@nvidia.com>
  */
 
+#ifndef DRIVER_H
+#define DRIVER_H
+
 #include <errno.h>
 #include <drm.h>
 #include <xf86drm.h>
@@ -263,3 +266,4 @@ void ms_window_update_async_flip_modifiers(WindowPtr win, Bool async_flip);
 
 void ms_tearfree_flip_handler(uint64_t frame, uint64_t usec, void *data);
 void ms_tearfree_flip_abort(void *data);
+#endif
