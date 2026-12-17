@@ -122,8 +122,13 @@ soft2d_wait_buffers(struct pollfd *fds, unsigned count)
 
         if (ret < 0 && errno == EINTR && timeout > 0)
             continue;
-        if (ret <= 0)
+        if (ret <= 0) {
+#ifdef DEBUG
+            ErrorF("soft2d: DMA-BUF fence wait failed "
+                   "(ret=%d errno=%d, %u pending)\n", ret, errno, pending);
+#endif
             return FALSE;
+        }
 
         for (unsigned i = 0; i < count; i++) {
             if (fds[i].fd < 0)
