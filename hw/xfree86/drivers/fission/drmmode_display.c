@@ -59,6 +59,7 @@
 #include <X11/extensions/dpmsconst.h>
 
 #include "driver.h"
+#include "scanout-target.h"
 
 #if X_BYTE_ORDER == X_BIG_ENDIAN
 #define cpu_to_le32(x) bswap_32(x)
@@ -2301,56 +2302,86 @@ drmModeAddFBPixmap(drmmode_ptr drmmode, PixmapPtr ppix, msPixmapPrivPtr ppriv)
                          handles, pitches, offsets, &ppriv->fb_id, 0);
 }
 
+struct scanout_cpu_context {
+    xf86CrtcPtr crtc;
+    drmmode_ptr drmmode;
+};
+
+static struct scanout_pixmap_state
+scanout_cpu_get_state(void *data, PixmapPtr pixmap)
+{
+    struct scanout_cpu_context *ctx = data;
+    msPixmapPrivPtr ppriv = msGetPixmapPriv(ctx->drmmode, pixmap);
+
+    return (struct scanout_pixmap_state) {
+        .fb_id = &ppriv->fb_id,
+        .damage = &ppriv->secondary_damage,
+    };
+}
+
+static Bool
+scanout_cpu_prepare(void *data, PixmapPtr pixmap)
+{
+    struct scanout_cpu_context *ctx = data;
+    msPixmapPrivPtr ppriv = msGetPixmapPriv(ctx->drmmode, pixmap);
+
+    return ppriv->backing_bo != NULL;
+}
+
+static void *
+scanout_cpu_map(void *data, PixmapPtr pixmap)
+{
+    struct scanout_cpu_context *ctx = data;
+    msPixmapPrivPtr ppriv = msGetPixmapPriv(ctx->drmmode, pixmap);
+
+    return drmmode_map_secondary_bo(ctx->drmmode, ppriv);
+}
+
+static DamagePtr
+scanout_cpu_create_damage(void *data)
+{
+    struct scanout_cpu_context *ctx = data;
+
+    return DamageCreate(NULL, NULL, DamageReportNone, TRUE,
+                        ctx->crtc->randr_crtc->pScreen, NULL);
+}
+
+static int
+scanout_cpu_add_fb(void *data, PixmapPtr pixmap)
+{
+    struct scanout_cpu_context *ctx = data;
+    msPixmapPrivPtr ppriv = msGetPixmapPriv(ctx->drmmode, pixmap);
+
+    return drmModeAddFBPixmap(ctx->drmmode, pixmap, ppriv);
+}
+
+static void
+scanout_cpu_rm_fb(void *data, unsigned fb_id)
+{
+    struct scanout_cpu_context *ctx = data;
+
+    drmModeRmFB(ctx->drmmode->fd, fb_id);
+}
+
 static Bool
 drmmode_set_target_scanout_pixmap_cpu(xf86CrtcPtr crtc, PixmapPtr ppix,
                                       PixmapPtr *target)
 {
-    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
-    drmmode_ptr drmmode = drmmode_crtc->drmmode;
-    msPixmapPrivPtr ppriv = NULL;
-    DamagePtr damage = NULL;
-    void *ptr = NULL;
+    struct scanout_cpu_context ctx = {
+        .crtc = crtc,
+        .drmmode = ((drmmode_crtc_private_ptr) crtc->driver_private)->drmmode,
+    };
+    const struct scanout_target_ops ops = {
+        .get_state = scanout_cpu_get_state,
+        .prepare = scanout_cpu_prepare,
+        .map = scanout_cpu_map,
+        .create_damage = scanout_cpu_create_damage,
+        .add_fb = scanout_cpu_add_fb,
+        .rm_fb = scanout_cpu_rm_fb,
+        .data = &ctx,
+    };
 
-    if (*target == ppix)
-        return TRUE;
-
-    if (ppix) {
-        ppriv = msGetPixmapPriv(drmmode, ppix);
-        if (!ppriv->backing_bo)
-            return FALSE;
-
-        ptr = drmmode_map_secondary_bo(drmmode, ppriv);
-        if (!ptr)
-            return FALSE;
-
-        damage = DamageCreate(NULL, NULL, DamageReportNone, TRUE,
-                              crtc->randr_crtc->pScreen, NULL);
-        if (!damage)
-            return FALSE;
-        if (!ppriv->fb_id && drmModeAddFBPixmap(drmmode, ppix, ppriv)) {
-            DamageDestroy(damage);
-            return FALSE;
-        }
-    }
-
-    if (*target) {
-        msPixmapPrivPtr old = msGetPixmapPriv(drmmode, *target);
-
-        drmModeRmFB(drmmode->fd, old->fb_id);
-        old->fb_id = 0;
-        if (old->secondary_damage) {
-            DamageDestroy(old->secondary_damage);
-            old->secondary_damage = NULL;
-        }
-    }
-
-    if (ppix) {
-        ppix->devPrivate.ptr = ptr;
-        ppriv->secondary_damage = damage;
-        DamageRegister(&ppix->drawable, damage);
-    }
-    *target = ppix;
-    return TRUE;
+    return scanout_set_target(ppix, target, &ops);
 }
 
 static Bool
