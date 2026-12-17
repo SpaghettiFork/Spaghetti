@@ -83,6 +83,10 @@ scanout_set_target(PixmapPtr pixmap, PixmapPtr *target,
 
     if (pixmap) {
         pixmap->devPrivate.ptr = ptr;
+        if (*state.damage) {
+            DamageDestroy(*state.damage);
+            *state.damage = NULL;
+        }
         *state.damage = damage;
         DamageRegister(&pixmap->drawable, damage);
     }
