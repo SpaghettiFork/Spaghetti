@@ -141,6 +141,24 @@ static PixmapRec destination = {
     .devPrivates = (PrivatePtr) &destination_priv,
 };
 
+static PixmapPtr
+test_get_window_pixmap(WindowPtr window)
+{
+    (void) window;
+    return &destination;
+}
+
+static ScreenRec test_screen = {
+    .GetWindowPixmap = test_get_window_pixmap,
+};
+
+static WindowRec test_window = {
+    .drawable = {
+        .type = DRAWABLE_WINDOW,
+        .pScreen = &test_screen,
+    },
+};
+
 static void
 use_script(const struct poll_call *polls, size_t num_polls,
            const struct sync_call *syncs, size_t num_syncs)
@@ -330,6 +348,31 @@ test_nested_mode_upgrade_denied(void)
 }
 
 static void
+test_window_drawable_access(void)
+{
+    const struct poll_call polls[] = {
+        {
+            .fds = { { DESTINATION_FD, POLLOUT, POLLOUT } },
+            .count = 1,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 1,
+        },
+    };
+    const struct sync_call syncs[] = {
+        { DESTINATION_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW, 0 },
+        { DESTINATION_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW, 0 },
+    };
+    struct soft2d_access access = { 0 };
+
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
+
+    soft2d_add_access(&access, &test_window.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(soft2d_begin_access(&access));
+    REQUIRE(soft2d_end_access(&access));
+    require_script_consumed();
+}
+
+static void
 test_read_only_mapping(void)
 {
     const struct poll_call polls[] = {
@@ -393,6 +436,7 @@ main(void)
     test_partial_readiness_and_timeout();
     test_hard_errors();
     test_nested_mode_upgrade_denied();
+    test_window_drawable_access();
     test_read_only_mapping();
     return EXIT_SUCCESS;
 }
