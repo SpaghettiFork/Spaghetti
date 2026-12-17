@@ -71,3 +71,12 @@ fission_scanout_test = executable(
 )
 
 test('fission scanout target', fission_scanout_test)
+
+fission_vblank_test = executable(
+    'fission-vblank-queue-test',
+    ['vblank-queue-test.c'],
+    include_directories: [inc, xorg_inc],
+    dependencies: [common_dep, libdrm_dep],
+)
+
+test('fission vblank queue', fission_vblank_test)
