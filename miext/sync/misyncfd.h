@@ -41,5 +41,6 @@ typedef struct _syncFdScreenFuncs {
 
 extern _X_EXPORT Bool miSyncFdScreenInit(ScreenPtr pScreen,
                                          const SyncFdScreenFuncsRec *funcs);
+extern _X_EXPORT SyncFdScreenFuncsPtr miSyncGetFdScreenFuncs(ScreenPtr pScreen);
 
 #endif /* _MISYNCFD_H_ */
