@@ -80,3 +80,12 @@ fission_vblank_test = executable(
 )
 
 test('fission vblank queue', fission_vblank_test)
+
+fission_shadow_test = executable(
+    'fission-shadow-create-test',
+    ['shadow-create-test.c'],
+    include_directories: [inc, xorg_inc],
+    dependencies: [common_dep],
+)
+
+test('fission shadow create', fission_shadow_test)
