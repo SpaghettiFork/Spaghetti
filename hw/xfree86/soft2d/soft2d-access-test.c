@@ -101,6 +101,15 @@ GetTimeInMillis(void)
     return now++;
 }
 
+static unsigned errorf_calls;
+
+void
+ErrorF(const char *format, ...)
+{
+    (void) format;
+    errorf_calls++;
+}
+
 static struct soft2d_pixmap_priv source_priv = {
     .bo_map_size = 4096,
     .dma_buf_dev = 1,
@@ -221,8 +230,14 @@ test_partial_readiness_and_timeout(void)
 
     soft2d_add_access(&access, &source.drawable, SOFT2D_READ);
     soft2d_add_access(&access, &destination.drawable, SOFT2D_READ_WRITE);
+    errorf_calls = 0;
     REQUIRE(!soft2d_begin_access(&access));
     REQUIRE(syncs_left == ARRAY_SIZE(syncs));
+#ifdef DEBUG
+    REQUIRE(errorf_calls == 1);
+#else
+    REQUIRE(errorf_calls == 0);
+#endif
 
     REQUIRE(soft2d_begin_access(&access));
     REQUIRE(soft2d_end_access(&access));
