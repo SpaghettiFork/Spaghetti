@@ -59,3 +59,13 @@ modesetting_prime_test = executable(
 )
 
 test('modesetting PRIME handles', modesetting_prime_test)
+
+modesetting_scanout_test = executable(
+    'modesetting-scanout-target-test',
+    ['scanout-target-test.c'],
+    include_directories: [inc, xorg_inc],
+    dependencies: [common_dep],
+    link_args: ['-Wl,--wrap=DamageDestroy', '-Wl,--wrap=DamageRegister'],
+)
+
+test('modesetting scanout target', modesetting_scanout_test)
