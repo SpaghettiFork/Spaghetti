@@ -60,6 +60,7 @@
 
 #include "driver.h"
 #include "scanout-target.h"
+#include "shadow-create.h"
 
 #if X_BYTE_ORDER == X_BIG_ENDIAN
 #define cpu_to_le32(x) bswap_32(x)
@@ -2486,55 +2487,107 @@ drmmode_set_pixmap_bo(drmmode_ptr drmmode, PixmapPtr pixmap, drmmode_bo *bo);
 static void
 drmmode_shadow_destroy(xf86CrtcPtr crtc, PixmapPtr rotate_pixmap, void *data);
 
+struct shadow_create_context {
+    xf86CrtcPtr crtc;
+    int width;
+    int height;
+};
+
+static void *
+shadow_allocate(void *data)
+{
+    struct shadow_create_context *ctx = data;
+    void *buffer = drmmode_shadow_allocate(ctx->crtc, ctx->width, ctx->height);
+
+    if (!buffer) {
+        xf86DrvMsg(ctx->crtc->scrn->scrnIndex, X_ERROR,
+                   "Couldn't allocate shadow pixmap for rotated CRTC\n");
+    }
+    return buffer;
+}
+
+static Bool
+shadow_has_bo(void *data)
+{
+    struct shadow_create_context *ctx = data;
+    drmmode_crtc_private_ptr drmmode_crtc = ctx->crtc->driver_private;
+    Bool has_bo = drmmode_bo_has_bo(&drmmode_crtc->rotate_bo);
+
+    if (!has_bo) {
+        xf86DrvMsg(ctx->crtc->scrn->scrnIndex, X_ERROR,
+                   "Couldn't allocate shadow pixmap for rotated CRTC\n");
+    }
+    return has_bo;
+}
+
+static void *
+shadow_map(void *data)
+{
+    struct shadow_create_context *ctx = data;
+    drmmode_crtc_private_ptr drmmode_crtc = ctx->crtc->driver_private;
+    drmmode_ptr drmmode = drmmode_crtc->drmmode;
+
+    return drmmode_bo_map(drmmode, &drmmode_crtc->rotate_bo);
+}
+
+static PixmapPtr
+shadow_create_pixmap_header(void *data, void *pixels)
+{
+    struct shadow_create_context *ctx = data;
+    ScrnInfoPtr scrn = ctx->crtc->scrn;
+    drmmode_crtc_private_ptr drmmode_crtc = ctx->crtc->driver_private;
+    drmmode_ptr drmmode = drmmode_crtc->drmmode;
+
+    PixmapPtr pixmap = drmmode_create_pixmap_header(scrn->pScreen, ctx->width,
+                                                    ctx->height, scrn->depth,
+                                                    drmmode->kbpp,
+                                                    drmmode_bo_get_pitch(&drmmode_crtc->rotate_bo),
+                                                    pixels);
+
+    if (!pixmap) {
+        xf86DrvMsg(scrn->scrnIndex, X_ERROR,
+                   "Couldn't allocate shadow pixmap for rotated CRTC\n");
+    }
+    return pixmap;
+}
+
+static Bool
+shadow_set_pixmap_bo(void *data, PixmapPtr pixmap)
+{
+    struct shadow_create_context *ctx = data;
+    drmmode_crtc_private_ptr drmmode_crtc = ctx->crtc->driver_private;
+    drmmode_ptr drmmode = drmmode_crtc->drmmode;
+
+    return drmmode_set_pixmap_bo(drmmode, pixmap, &drmmode_crtc->rotate_bo);
+}
+
+static void
+shadow_destroy(void *data, PixmapPtr pixmap, void *buffer)
+{
+    struct shadow_create_context *ctx = data;
+
+    drmmode_shadow_destroy(ctx->crtc, pixmap, buffer);
+}
+
 static PixmapPtr
 drmmode_shadow_create(xf86CrtcPtr crtc, void *data, int width, int height)
 {
-    ScrnInfoPtr scrn = crtc->scrn;
-    drmmode_crtc_private_ptr drmmode_crtc = crtc->driver_private;
-    drmmode_ptr drmmode = drmmode_crtc->drmmode;
-    uint32_t rotate_pitch;
-    PixmapPtr rotate_pixmap = NULL;
-    void *pPixData = NULL;
-    Bool own_data = !data;
+    struct shadow_create_context ctx = {
+        .crtc = crtc,
+        .width = width,
+        .height = height,
+    };
+    const struct shadow_create_ops ops = {
+        .allocate = shadow_allocate,
+        .has_bo = shadow_has_bo,
+        .map = shadow_map,
+        .create_pixmap = shadow_create_pixmap_header,
+        .set_pixmap_bo = shadow_set_pixmap_bo,
+        .destroy = shadow_destroy,
+        .data = &ctx,
+    };
 
-    if (own_data) {
-        data = drmmode_shadow_allocate(crtc, width, height);
-        if (!data) {
-            xf86DrvMsg(scrn->scrnIndex, X_ERROR,
-                       "Couldn't allocate shadow pixmap for rotated CRTC\n");
-            return NULL;
-        }
-    }
-
-    if (!drmmode_bo_has_bo(&drmmode_crtc->rotate_bo)) {
-        xf86DrvMsg(scrn->scrnIndex, X_ERROR,
-                   "Couldn't allocate shadow pixmap for rotated CRTC\n");
-        goto fail;
-    }
-
-    pPixData = drmmode_bo_map(drmmode, &drmmode_crtc->rotate_bo);
-    rotate_pitch = drmmode_bo_get_pitch(&drmmode_crtc->rotate_bo);
-
-    rotate_pixmap = drmmode_create_pixmap_header(scrn->pScreen,
-                                                 width, height,
-                                                 scrn->depth,
-                                                 drmmode->kbpp,
-                                                 rotate_pitch,
-                                                 pPixData);
-
-    if (rotate_pixmap == NULL) {
-        xf86DrvMsg(scrn->scrnIndex, X_ERROR,
-                   "Couldn't allocate shadow pixmap for rotated CRTC\n");
-        goto fail;
-    }
-
-    if (!drmmode_set_pixmap_bo(drmmode, rotate_pixmap, &drmmode_crtc->rotate_bo))
-        goto fail;
-    return rotate_pixmap;
-
- fail:
-    drmmode_shadow_destroy(crtc, rotate_pixmap, own_data ? data : NULL);
-    return NULL;
+    return shadow_create_pixmap(&ops, data);
 }
 
 static void
