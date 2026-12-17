@@ -78,3 +78,12 @@ modesetting_vblank_test = executable(
 )
 
 test('modesetting vblank queue', modesetting_vblank_test)
+
+modesetting_shadow_test = executable(
+    'modesetting-shadow-create-test',
+    ['shadow-create-test.c'],
+    include_directories: [inc, xorg_inc],
+    dependencies: [common_dep],
+)
+
+test('modesetting shadow create', modesetting_shadow_test)
