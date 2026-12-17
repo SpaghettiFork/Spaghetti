@@ -142,6 +142,23 @@ static PixmapRec destination = {
 };
 
 static void
+use_script(const struct poll_call *polls, size_t num_polls,
+           const struct sync_call *syncs, size_t num_syncs)
+{
+    poll_calls = polls;
+    polls_left = num_polls;
+    sync_calls = syncs;
+    syncs_left = num_syncs;
+    errorf_calls = 0;
+}
+
+static void
+require_script_consumed(void)
+{
+    REQUIRE(!polls_left && !syncs_left);
+}
+
+static void
 test_aliases_and_nested_access(void)
 {
     const struct poll_call polls[] = {
@@ -159,10 +176,7 @@ test_aliases_and_nested_access(void)
     };
     struct soft2d_access outer = { 0 }, nested = { 0 }, empty = { 0 };
 
-    poll_calls = polls;
-    polls_left = ARRAY_SIZE(polls);
-    sync_calls = syncs;
-    syncs_left = ARRAY_SIZE(syncs);
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
 
     soft2d_add_access(&outer, &source.drawable, SOFT2D_READ);
     soft2d_add_access(&outer, &alias.drawable, SOFT2D_READ_WRITE);
@@ -174,7 +188,7 @@ test_aliases_and_nested_access(void)
     REQUIRE(soft2d_end_access(&nested));
     REQUIRE(soft2d_end_access(&empty));
     REQUIRE(soft2d_end_access(&outer));
-    REQUIRE(!polls_left && !syncs_left);
+    require_script_consumed();
 }
 
 static void
@@ -223,14 +237,10 @@ test_partial_readiness_and_timeout(void)
     };
     struct soft2d_access access = { 0 };
 
-    poll_calls = polls;
-    polls_left = ARRAY_SIZE(polls);
-    sync_calls = syncs;
-    syncs_left = ARRAY_SIZE(syncs);
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
 
     soft2d_add_access(&access, &source.drawable, SOFT2D_READ);
     soft2d_add_access(&access, &destination.drawable, SOFT2D_READ_WRITE);
-    errorf_calls = 0;
     REQUIRE(!soft2d_begin_access(&access));
     REQUIRE(syncs_left == ARRAY_SIZE(syncs));
 #ifdef DEBUG
@@ -241,7 +251,7 @@ test_partial_readiness_and_timeout(void)
 
     REQUIRE(soft2d_begin_access(&access));
     REQUIRE(soft2d_end_access(&access));
-    REQUIRE(!polls_left && !syncs_left);
+    require_script_consumed();
 }
 
 static void
@@ -278,10 +288,7 @@ test_hard_errors(void)
     };
     struct soft2d_access access = { 0 };
 
-    poll_calls = polls;
-    polls_left = ARRAY_SIZE(polls);
-    sync_calls = syncs;
-    syncs_left = ARRAY_SIZE(syncs);
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
 
     soft2d_add_access(&access, &source.drawable, SOFT2D_READ);
     soft2d_add_access(&access, &destination.drawable, SOFT2D_READ_WRITE);
@@ -289,7 +296,37 @@ test_hard_errors(void)
     REQUIRE(!soft2d_begin_access(&access));
     REQUIRE(soft2d_begin_access(&access));
     REQUIRE(!soft2d_end_access(&access));
-    REQUIRE(!polls_left && !syncs_left);
+    require_script_consumed();
+}
+
+static void
+test_nested_mode_upgrade_denied(void)
+{
+    const struct poll_call polls[] = {
+        {
+            .fds = { { SOURCE_FD, POLLIN, POLLIN } },
+            .count = 1,
+            .timeout = FENCE_WAIT_MS - 1,
+            .result = 1,
+        },
+    };
+    const struct sync_call syncs[] = {
+        { SOURCE_FD, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ, 0 },
+        { SOURCE_FD, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ, 0 },
+    };
+    struct soft2d_access outer = { 0 }, nested = { 0 };
+
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
+
+    soft2d_add_access(&outer, &source.drawable, SOFT2D_READ);
+    REQUIRE(soft2d_begin_access(&outer));
+
+    soft2d_add_access(&nested, &source.drawable, SOFT2D_READ_WRITE);
+    REQUIRE(!soft2d_begin_access(&nested));
+    REQUIRE(syncs_left == 1);
+
+    REQUIRE(soft2d_end_access(&outer));
+    require_script_consumed();
 }
 
 static void
@@ -329,10 +366,7 @@ test_read_only_mapping(void)
     soft2d_add_access(&same_scope, &source.drawable, SOFT2D_READ_WRITE);
     REQUIRE(!soft2d_begin_access(&same_scope));
 
-    poll_calls = polls;
-    polls_left = ARRAY_SIZE(polls);
-    sync_calls = syncs;
-    syncs_left = ARRAY_SIZE(syncs);
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
 
     soft2d_add_access(&copy, &source.drawable, SOFT2D_READ);
     soft2d_add_access(&copy, &destination.drawable, SOFT2D_READ_WRITE);
@@ -348,7 +382,7 @@ test_read_only_mapping(void)
     soft2d_add_access(&nested, &source.drawable, SOFT2D_READ_WRITE);
     REQUIRE(!soft2d_begin_access(&nested));
     REQUIRE(soft2d_end_access(&aliases));
-    REQUIRE(!polls_left && !syncs_left);
+    require_script_consumed();
     source_priv.read_only = FALSE;
 }
 
@@ -358,6 +392,7 @@ main(void)
     test_aliases_and_nested_access();
     test_partial_readiness_and_timeout();
     test_hard_errors();
+    test_nested_mode_upgrade_denied();
     test_read_only_mapping();
     return EXIT_SUCCESS;
 }
