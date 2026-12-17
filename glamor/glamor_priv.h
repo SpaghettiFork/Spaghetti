@@ -70,6 +70,15 @@
     "out vec4 frag_color;\n" \
     "#endif\n"
 
+/* ESSL 3.00 allows more than one fragment output only with explicit
+ * locations (or with GL_EXT_blend_func_extended and locations bound before
+ * linking). Declare the dual-source pair with its locations, and nothing
+ * else, so that strict compilers accept it.
+ */
+#define GLAMOR_DUAL_BLEND_OUTPUTS_ES3 \
+    "layout(location = 0, index = 0) out vec4 color0;\n" \
+    "layout(location = 0, index = 1) out vec4 color1;\n"
+
 #include "glyphstr.h"
 
 #include "glamor_debug.h"

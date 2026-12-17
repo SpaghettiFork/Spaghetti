@@ -275,6 +275,7 @@ glamor_build_program(ScreenPtr          screen,
 
     GLint                       fs_prog, vs_prog;
     Bool                        gpu_shader4 = FALSE;
+    const char                  *fs_outputs = GLAMOR_COMPAT_DEFINES_FS;
 
     if (!fill)
         fill = &facet_null_fill;
@@ -298,6 +299,13 @@ glamor_build_program(ScreenPtr          screen,
         version = 100;
     else if (!version)
         version = 120;
+
+    /* Dual-blend combine strings write color0/color1 only, so the ES3
+     * outputs replace the compat defines (frag_color is not declared).
+     */
+    if (glamor_priv->is_gles && version == 300 &&
+        prog->alpha == glamor_program_alpha_dual_blend)
+        fs_outputs = GLAMOR_DUAL_BLEND_OUTPUTS_ES3;
 
     vs_vars = vs_location_vars(locations);
     fs_vars = fs_location_vars(locations);
@@ -334,7 +342,7 @@ glamor_build_program(ScreenPtr          screen,
                  str(prim->fs_extensions),
                  str(fill->fs_extensions),
                  gpu_shader4 ? "#extension GL_EXT_gpu_shader4 : require\n#define texelFetch texelFetch2D\n#define uint unsigned int\n" : "",
-                 GLAMOR_COMPAT_DEFINES_FS,
+                 fs_outputs,
                  str(defines),
                  str(prim->fs_vars),
                  str(fill->fs_vars),

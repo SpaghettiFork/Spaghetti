@@ -229,6 +229,12 @@ glamor_create_composite_fs(glamor_screen_private *glamor_priv, struct shader_key
         "	color0 = dest_swizzle(get_source() * get_mask());\n"
         "	color1 = dest_swizzle(get_source().a * get_mask());\n"
         "}\n";
+    const char *in_ca_dual_blend_es3 =
+        "void main()\n"
+        "{\n"
+        "	color0 = dest_swizzle(get_source() * get_mask());\n"
+        "	color1 = dest_swizzle(get_source().a * get_mask());\n"
+        "}\n";
     const char *in_ca_dual_blend_gles2 =
         "void main()\n"
         "{\n"
@@ -251,6 +257,10 @@ glamor_create_composite_fs(glamor_screen_private *glamor_priv, struct shader_key
           "#version 120\n#extension GL_EXT_gpu_shader4 : require\n" GLAMOR_COMPAT_DEFINES_FS :
           "#version 120\n" GLAMOR_COMPAT_DEFINES_FS;
     const char *header_es = glamor_priv->glsl_version > 100 ? "#version 300 es\n" : "#version 100\n" GLAMOR_COMPAT_DEFINES_FS;
+    const char *header_ca_dual_blend_es3 =
+        "#version 300 es\n"
+        "#extension GL_EXT_blend_func_extended : require\n";
+    const char *outputs = GLAMOR_COMPAT_DEFINES_FS;
     const char *dest_swizzle;
     GLuint prog;
 
@@ -315,7 +325,14 @@ glamor_create_composite_fs(glamor_screen_private *glamor_priv, struct shader_key
         in = in_ca_source;
         break;
     case glamor_program_alpha_dual_blend:
-        in = in_ca_dual_blend;
+        if (glamor_priv->is_gles && glamor_priv->glsl_version > 100) {
+            /* ESSL 3.00: only the two outputs, with explicit locations */
+            header = header_ca_dual_blend_es3;
+            outputs = GLAMOR_DUAL_BLEND_OUTPUTS_ES3;
+            in = in_ca_dual_blend_es3;
+        } else {
+            in = in_ca_dual_blend;
+        }
         break;
     case glamor_program_alpha_dual_blend_gles2:
         in = in_ca_dual_blend_gles2;
@@ -328,7 +345,7 @@ glamor_create_composite_fs(glamor_screen_private *glamor_priv, struct shader_key
     XNFasprintf(&source,
                 "%s"
                 GLAMOR_DEFAULT_PRECISION
-                "%s%s%s%s%s%s%s%s", header, GLAMOR_COMPAT_DEFINES_FS,
+                "%s%s%s%s%s%s%s%s", header, outputs,
                 repeat_define, relocate_texture,
                 enable_rel_sampler ? rel_sampler : stub_rel_sampler,
                 source_fetch, mask_fetch, dest_swizzle, in);
