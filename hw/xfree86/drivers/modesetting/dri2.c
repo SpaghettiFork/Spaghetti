@@ -42,6 +42,7 @@
 #include "xf86.h"
 #include "driver.h"
 #include "dri2.h"
+#include "vblank-queue.h"
 
 #ifdef DRI2
 
@@ -669,6 +670,27 @@ ms_dri2_frame_event_abort(void *data)
     ms_dri2_del_frame_event(frame_info);
 }
 
+static uint32_t
+ms_vblank_alloc(void *data, xf86CrtcPtr crtc, void *event,
+                ms_drm_handler_proc handler, ms_drm_abort_proc abort)
+{
+    (void) data;
+    return ms_drm_queue_alloc(crtc, event, handler, abort);
+}
+
+static Bool
+ms_vblank_queue(void *data, xf86CrtcPtr crtc, ms_queue_flag flags,
+                uint64_t msc, uint64_t *queued, uint32_t seq)
+{
+    (void) data;
+    return ms_queue_vblank(crtc, flags, msc, queued, seq);
+}
+
+static const struct vblank_queue_ops ms_vblank_ops = {
+    .alloc = ms_vblank_alloc,
+    .queue = ms_vblank_queue,
+};
+
 /**
  * Request a DRM event when the requested conditions will be satisfied.
  *
@@ -685,7 +707,6 @@ ms_dri2_schedule_wait_msc(ClientPtr client, DrawablePtr draw, CARD64 target_msc,
     int ret;
     xf86CrtcPtr crtc = ms_dri2_crtc_covering_drawable(draw);
     CARD64 current_msc, current_ust, request_msc;
-    uint32_t seq;
     uint64_t queued_msc;
 
     /* Drawable not visible, return immediately */
@@ -724,18 +745,18 @@ ms_dri2_schedule_wait_msc(ClientPtr client, DrawablePtr draw, CARD64 target_msc,
          * sending us MSC targets from the past by forcibly updating
          * their count on this call.
          */
-        seq = ms_drm_queue_alloc(crtc, wait_info,
-                                 ms_dri2_frame_event_handler,
-                                 ms_dri2_frame_event_abort);
-        if (!seq)
-            goto out_free;
-
         if (current_msc >= target_msc)
             target_msc = current_msc;
 
-        ret = ms_queue_vblank(crtc, MS_QUEUE_ABSOLUTE, target_msc, &queued_msc, seq);
-        if (!ret) {
+        ret = vblank_queue_event(&ms_vblank_ops, crtc, wait_info,
+                                 ms_dri2_frame_event_handler,
+                                 ms_dri2_frame_event_abort,
+                                 MS_QUEUE_ABSOLUTE, target_msc, &queued_msc);
+        if (ret == VBLANK_ALLOC_FAILED)
+            goto out_free;
+        if (ret == VBLANK_QUEUE_FAILED) {
             static int limit = 5;
+
             if (limit) {
                 xf86DrvMsg(scrn->scrnIndex, X_WARNING,
                            "%s:%d get vblank counter failed: %s\n",
@@ -767,14 +788,15 @@ ms_dri2_schedule_wait_msc(ClientPtr client, DrawablePtr draw, CARD64 target_msc,
     if ((current_msc % divisor) >= remainder)
         request_msc += divisor;
 
-    seq = ms_drm_queue_alloc(crtc, wait_info,
+    ret = vblank_queue_event(&ms_vblank_ops, crtc, wait_info,
                              ms_dri2_frame_event_handler,
-                             ms_dri2_frame_event_abort);
-    if (!seq)
+                             ms_dri2_frame_event_abort,
+                             MS_QUEUE_ABSOLUTE, request_msc, &queued_msc);
+    if (ret == VBLANK_ALLOC_FAILED)
         goto out_free;
-
-    if (!ms_queue_vblank(crtc, MS_QUEUE_ABSOLUTE, request_msc, &queued_msc, seq)) {
+    if (ret == VBLANK_QUEUE_FAILED) {
         static int limit = 5;
+
         if (limit) {
             xf86DrvMsg(scrn->scrnIndex, X_WARNING,
                        "%s:%d get vblank counter failed: %s\n",
@@ -820,7 +842,6 @@ ms_dri2_schedule_swap(ClientPtr client, DrawablePtr draw,
     ms_dri2_frame_event_ptr frame_info = NULL;
     uint64_t current_msc, current_ust;
     uint64_t request_msc;
-    uint32_t seq;
     ms_queue_flag ms_flag = MS_QUEUE_ABSOLUTE;
     uint64_t queued_msc;
 
@@ -889,20 +910,19 @@ ms_dri2_schedule_swap(ClientPtr client, DrawablePtr draw,
         if (current_msc >= *target_msc)
             *target_msc = current_msc;
 
-        seq = ms_drm_queue_alloc(crtc, frame_info,
+        ret = vblank_queue_event(&ms_vblank_ops, crtc, frame_info,
                                  ms_dri2_frame_event_handler,
-                                 ms_dri2_frame_event_abort);
-        if (!seq)
-            goto blit_fallback;
-
-        if (!ms_queue_vblank(crtc, ms_flag, *target_msc, &queued_msc, seq)) {
+                                 ms_dri2_frame_event_abort,
+                                 ms_flag, *target_msc, &queued_msc);
+        if (ret == VBLANK_QUEUE_FAILED) {
             xf86DrvMsg(scrn->scrnIndex, X_WARNING,
                        "divisor 0 get vblank counter failed: %s\n",
                        strerror(errno));
             /* The queue abort callback freed frame_info. */
             frame_info = NULL;
-            goto blit_fallback;
         }
+        if (ret != VBLANK_QUEUED)
+            goto blit_fallback;
 
         *target_msc = queued_msc + flip;
         frame_info->frame = *target_msc;
@@ -931,21 +951,20 @@ ms_dri2_schedule_swap(ClientPtr client, DrawablePtr draw,
     if (request_msc <= current_msc)
         request_msc += divisor;
 
-    seq = ms_drm_queue_alloc(crtc, frame_info,
-                             ms_dri2_frame_event_handler,
-                             ms_dri2_frame_event_abort);
-    if (!seq)
-        goto blit_fallback;
-
     /* Account for 1 frame extra pageflip delay if flip > 0 */
-    if (!ms_queue_vblank(crtc, ms_flag, request_msc - flip, &queued_msc, seq)) {
+    ret = vblank_queue_event(&ms_vblank_ops, crtc, frame_info,
+                             ms_dri2_frame_event_handler,
+                             ms_dri2_frame_event_abort,
+                             ms_flag, request_msc - flip, &queued_msc);
+    if (ret == VBLANK_QUEUE_FAILED) {
         xf86DrvMsg(scrn->scrnIndex, X_WARNING,
                    "final get vblank counter failed: %s\n",
                    strerror(errno));
         /* The queue abort callback freed frame_info. */
         frame_info = NULL;
-        goto blit_fallback;
     }
+    if (ret != VBLANK_QUEUED)
+        goto blit_fallback;
 
     /* Adjust returned value for 1 fame pageflip offset of flip > 0 */
     *target_msc = queued_msc + flip;
