@@ -254,14 +254,22 @@ map_fail:
 Bool
 soft2d_pixmap_from_gbm_bo(PixmapPtr pixmap, struct gbm_bo *bo)
 {
-    ScreenPtr screen = pixmap->drawable.pScreen;
+    struct soft2d_pixmap_priv *priv = soft2dGetPixmapPriv(pixmap);
     uint32_t stride, w, h;
+
+    if (!priv)
+        return FALSE;
 
     w = gbm_bo_get_width(bo);
     h = gbm_bo_get_height(bo);
     stride = gbm_bo_get_stride(bo);
 
-    screen->ModifyPixmapHeader(pixmap, w, h, 0, 0, stride, NULL);
+    if (!soft2d_map_pixmap(pixmap, bo, w, h, stride, gbm_bo_get_offset(bo, 0)))
+        return FALSE;
+
+    priv->use_modifiers =
+        gbm_bo_get_modifier(bo) != DRM_FORMAT_MOD_INVALID &&
+        gbm_bo_get_modifier(bo) != DRM_FORMAT_MOD_LINEAR;
     return TRUE;
 }
 
