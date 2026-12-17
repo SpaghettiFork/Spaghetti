@@ -61,3 +61,13 @@ fission_prime_test = executable(
 )
 
 test('fission PRIME handles', fission_prime_test)
+
+fission_scanout_test = executable(
+    'fission-scanout-target-test',
+    ['scanout-target-test.c'],
+    include_directories: [inc, xorg_inc],
+    dependencies: [common_dep],
+    link_args: ['-Wl,--wrap=DamageDestroy', '-Wl,--wrap=DamageRegister'],
+)
+
+test('fission scanout target', fission_scanout_test)
