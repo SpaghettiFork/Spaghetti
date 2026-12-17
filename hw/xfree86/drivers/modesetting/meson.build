@@ -69,3 +69,12 @@ modesetting_scanout_test = executable(
 )
 
 test('modesetting scanout target', modesetting_scanout_test)
+
+modesetting_vblank_test = executable(
+    'modesetting-vblank-queue-test',
+    ['vblank-queue-test.c'],
+    include_directories: [inc, xorg_inc],
+    dependencies: [common_dep, libdrm_dep],
+)
+
+test('modesetting vblank queue', modesetting_vblank_test)
