@@ -121,7 +121,7 @@ _Static_assert(SOFT2D_MAX_ACCESS_BUFFERS >= 6,
 struct soft2d_access {
     struct soft2d_access *previous;
     unsigned count;
-    Bool write_denied;
+    Bool denied;
     struct soft2d_access_buffer buffers[SOFT2D_MAX_ACCESS_BUFFERS];
 };
 

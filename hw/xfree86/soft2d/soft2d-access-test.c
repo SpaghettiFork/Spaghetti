@@ -24,6 +24,7 @@ enum {
     SOURCE_FD = 10,
     ALIAS_FD,
     DESTINATION_FD,
+    FIRST_OVERFLOW_FD = 20,
     FENCE_WAIT_MS = 1000,
 };
 
@@ -158,6 +159,9 @@ static WindowRec test_window = {
         .pScreen = &test_screen,
     },
 };
+
+static struct soft2d_pixmap_priv overflow_privs[SOFT2D_MAX_ACCESS_BUFFERS + 1];
+static PixmapRec overflow_pixmaps[SOFT2D_MAX_ACCESS_BUFFERS + 1];
 
 static void
 use_script(const struct poll_call *polls, size_t num_polls,
@@ -373,6 +377,36 @@ test_window_drawable_access(void)
 }
 
 static void
+test_oversized_access_denied(void)
+{
+    const struct poll_call polls[] = {
+        { .fds = { { -1, 0, 0 }, { -1, 0, 0 } } },
+    };
+    const struct sync_call syncs[] = { { 0 } };
+    struct soft2d_access access = { 0 };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(overflow_privs); i++) {
+        overflow_privs[i] = (struct soft2d_pixmap_priv) {
+            .bo_map_size = 4096,
+            .dma_buf_dev = 100,
+            .dma_buf_ino = 200 + i,
+            .dma_buf_fd = FIRST_OVERFLOW_FD + i,
+        };
+        overflow_pixmaps[i].drawable.type = DRAWABLE_PIXMAP;
+        overflow_pixmaps[i].devPrivates = (PrivatePtr) &overflow_privs[i];
+    }
+
+    use_script(polls, ARRAY_SIZE(polls), syncs, ARRAY_SIZE(syncs));
+
+    for (unsigned i = 0; i < ARRAY_SIZE(overflow_pixmaps); i++)
+        soft2d_add_access(&access, &overflow_pixmaps[i].drawable, SOFT2D_READ);
+
+    REQUIRE(!soft2d_begin_access(&access));
+    REQUIRE(polls_left == ARRAY_SIZE(polls));
+    REQUIRE(syncs_left == ARRAY_SIZE(syncs));
+}
+
+static void
 test_read_only_mapping(void)
 {
     const struct poll_call polls[] = {
@@ -437,6 +471,7 @@ main(void)
     test_hard_errors();
     test_nested_mode_upgrade_denied();
     test_window_drawable_access();
+    test_oversized_access_denied();
     test_read_only_mapping();
     return EXIT_SUCCESS;
 }
