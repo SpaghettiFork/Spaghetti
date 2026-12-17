@@ -309,10 +309,10 @@ glamor_create_composite_fs(glamor_screen_private *glamor_priv, struct shader_key
         in = in_normal;
         break;
     case glamor_program_alpha_ca_first:
-        in = in_ca_source;
+        in = in_ca_alpha;
         break;
     case glamor_program_alpha_ca_second:
-        in = in_ca_alpha;
+        in = in_ca_source;
         break;
     case glamor_program_alpha_dual_blend:
         in = in_ca_dual_blend;
@@ -764,11 +764,11 @@ combine_pict_format(PictFormatShort * des, const PictFormatShort src,
         mask_type = PICT_TYPE_A;
         break;
     case glamor_program_alpha_ca_first:
-        src_type = PICT_FORMAT_TYPE(src);
+        src_type = PICT_TYPE_A;
         mask_type = PICT_FORMAT_TYPE(mask);
         break;
     case glamor_program_alpha_ca_second:
-        src_type = PICT_TYPE_A;
+        src_type = PICT_FORMAT_TYPE(src);
         mask_type = PICT_FORMAT_TYPE(mask);
         break;
     case glamor_program_alpha_dual_blend:
