@@ -46,6 +46,7 @@
 
 #ifdef XSYNC
 #include "misync.h"
+#include "misyncfd.h"
 #ifdef HAVE_XSHMFENCE
 #include "misyncshm.h"
 #endif
@@ -86,6 +87,7 @@ struct soft2d_screen_priv {
     AddTrapsProcPtr      saved_AddTraps;
 #ifdef XSYNC
     SyncScreenFuncsRec   saved_sync_funcs;
+    SyncFdScreenFuncsRec saved_sync_fd_funcs;
 #endif
 };
 

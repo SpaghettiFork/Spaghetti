@@ -67,6 +67,17 @@ miSyncFDFromFence(DrawablePtr pDraw, SyncFence *pFence)
     return (*priv->funcs.GetFenceFd)(pDraw->pScreen, pFence);
 }
 
+SyncFdScreenFuncsPtr
+miSyncGetFdScreenFuncs(ScreenPtr pScreen)
+{
+    SyncFdScreenPrivatePtr      priv = sync_fd_screen_priv(pScreen);
+
+    if (!priv)
+        return NULL;
+
+    return &priv->funcs;
+}
+
 static Bool
 miSyncFdCloseScreen(ScreenPtr pScreen)
 {

@@ -31,6 +31,7 @@
 #include "dri3.h"
 #ifdef XSYNC
 #include "misync.h"
+#include "misyncfd.h"
 #ifdef HAVE_XSHMFENCE
 #include "misyncshm.h"
 #endif
@@ -77,6 +78,24 @@ soft2d_sync_create_fence(ScreenPtr screen, SyncFence *fence, Bool triggered)
     dri3_fence->set_triggered = fence->funcs.SetTriggered;
     fence->funcs.SetTriggered = soft2d_sync_fence_set_triggered;
 }
+
+static int
+soft2d_sync_create_fence_from_fd(ScreenPtr screen, SyncFence *fence, int fd,
+                                  Bool triggered)
+{
+    struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(screen);
+    SyncFdScreenFuncsPtr fd_funcs = miSyncGetFdScreenFuncs(screen);
+    int ret;
+
+    fd_funcs->CreateFenceFromFd = spriv->saved_sync_fd_funcs.CreateFenceFromFd;
+    ret = fd_funcs->CreateFenceFromFd(screen, fence, fd, triggered);
+    spriv->saved_sync_fd_funcs.CreateFenceFromFd = fd_funcs->CreateFenceFromFd;
+    fd_funcs->CreateFenceFromFd = soft2d_sync_create_fence_from_fd;
+
+    /* The fd creator calls miSyncInitFence, which routes through
+     * CreateFence and already installs the wrapper. */
+    return ret;
+}
 #endif
 
 Bool
@@ -85,6 +104,7 @@ soft2d_sync_init(ScreenPtr screen)
 #if XSYNC
     struct soft2d_screen_priv *spriv;
     SyncScreenFuncsPtr scrn_funcs;
+    SyncFdScreenFuncsPtr fd_funcs;
 
     if (!dixRegisterPrivateKey(&dri3_sync_fence_key,
                                PRIVATE_SYNC_FENCE,
@@ -104,6 +124,12 @@ soft2d_sync_init(ScreenPtr screen)
     scrn_funcs = miSyncGetScreenFuncs(screen);
     spriv->saved_sync_funcs.CreateFence = scrn_funcs->CreateFence;
     scrn_funcs->CreateFence = soft2d_sync_create_fence;
+
+    fd_funcs = miSyncGetFdScreenFuncs(screen);
+    if (fd_funcs && fd_funcs->CreateFenceFromFd) {
+        spriv->saved_sync_fd_funcs = *fd_funcs;
+        fd_funcs->CreateFenceFromFd = soft2d_sync_create_fence_from_fd;
+    }
 #endif
 
     return TRUE;
@@ -115,8 +141,12 @@ soft2d_sync_close(ScreenPtr screen)
 #if XSYNC
     struct soft2d_screen_priv *spriv = soft2dGetScreenPriv(screen);
     SyncScreenFuncsPtr scrn_funcs = miSyncGetScreenFuncs(screen);
+    SyncFdScreenFuncsPtr fd_funcs = miSyncGetFdScreenFuncs(screen);
 
     if (_X_LIKELY(scrn_funcs))
         scrn_funcs->CreateFence = spriv->saved_sync_funcs.CreateFence;
+    if (fd_funcs)
+        fd_funcs->CreateFenceFromFd =
+            spriv->saved_sync_fd_funcs.CreateFenceFromFd;
 #endif
 }
