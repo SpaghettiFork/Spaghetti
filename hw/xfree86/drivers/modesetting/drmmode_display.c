@@ -3626,6 +3626,9 @@ drmmode_xf86crtc_resize(ScrnInfoPtr scrn, int width, int height)
 
     drmmode_clear_pixmap(ppix);
 
+    if (!drmmode_ensure_front_fb(drmmode))
+        goto fail;
+
     for (i = 0; i < xf86_config->num_crtc; i++) {
         xf86CrtcPtr crtc = xf86_config->crtc[i];
 
@@ -4374,7 +4377,7 @@ drmmode_create_initial_bos(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
     if (!drmmode_create_bo(drmmode, &drmmode->front_bo, width, height, bpp))
         return FALSE;
 
-    if (drmmode_bo_import(drmmode, &drmmode->front_bo, &drmmode->fb_id) < 0)
+    if (!drmmode_ensure_front_fb(drmmode))
         return FALSE;
 
     pScrn->displayWidth = drmmode_bo_get_pitch(&drmmode->front_bo) / cpp;

@@ -467,11 +467,13 @@ ms_present_unflip(ScreenPtr screen, uint64_t event_id)
     ms->drmmode.present_flipping = FALSE;
 
     /*
-     * The framebuffer is shared by all CRTCs. Clear it once so that modesets
-     * recreate it for the screen, not for each CRTC. Keep the old framebuffer
-     * alive until all modesets are complete.
+     * The framebuffer is shared by all CRTCs. Exchange it out once, create
+     * the screen FB once, and keep the old framebuffer alive until all
+     * modesets are complete.
      */
     XORG_EXCHANGE(old_fb_id, ms->drmmode.fb_id)
+
+    drmmode_ensure_front_fb(&ms->drmmode);
 
     for (i = 0; i < config->num_crtc; i++) {
         xf86CrtcPtr crtc = config->crtc[i];
