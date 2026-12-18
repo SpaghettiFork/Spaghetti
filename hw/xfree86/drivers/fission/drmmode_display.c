@@ -4852,7 +4852,7 @@ drmmode_create_initial_bos(ScrnInfoPtr pScrn, drmmode_ptr drmmode)
                            width, height, bpp, !drmmode->glamor))
         return FALSE;
 
-    if (drmmode_bo_import(drmmode, &drmmode->front_bo, &drmmode->fb_id) < 0)
+    if (!drmmode_ensure_front_fb(drmmode))
         return FALSE;
 
     pScrn->displayWidth = drmmode_bo_get_pitch(&drmmode->front_bo) / cpp;
