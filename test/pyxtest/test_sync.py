@@ -1372,3 +1372,67 @@ class TestSyncAlarmValues:
             f"Expected a QueryCounter reply after Await, got {response}"
         )
         sync.QueryCounterReply.from_bytes(response.data)
+
+    def test_servertime_far_future_alarm(self, xserver, sync_xclient):
+        """A SERVERTIME alarm at INT64_MAX neither fires nor stalls the server.
+
+        The bracket deadline is as far in the future as the counter
+        range allows. Scheduling the wakeup for it exercises the
+        clamping of the delay passed to AdjustWaitForDelay, which
+        takes an int millisecond timeout. The alarm must not fire
+        spuriously and the connection must stay usable.
+        """
+        xclient, opcode = sync_xclient
+        counter_id = _find_system_counter(xclient, opcode, "SERVERTIME")
+        assert xserver.is_alive, "Xserver crashed during test_servertime_far_future_alarm setup"
+
+        alarm_id = xclient.alloc_id()
+        mask = (
+            sync.SyncCACounter
+            | sync.SyncCAValue
+            | sync.SyncCATestType
+            | sync.SyncCADelta
+        )
+        values = struct.pack(
+            "<I iI I iI",
+            counter_id,
+            INT64_MAX >> 32,
+            INT64_MAX & 0xFFFFFFFF,
+            sync.SyncPositiveComparison,
+            0,
+            1,
+        )
+        req = sync.CreateAlarmRequest(opcode, alarm_id, mask, values)
+        xclient.send_request(req)
+        errors = xclient.flush_responses(timeout=0.5)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+        assert xserver.is_alive, "Xserver crashed during test_servertime_far_future_alarm setup"
+        assert errors == [], f"Errors during far-future alarm creation: {errors}"
+
+        response = xclient.recv_response(timeout=1.0)
+        assert response is None, (
+            f"Far-future SERVERTIME alarm fired spuriously: {response}"
+        )
+        assert xserver.is_alive, "Xserver crashed during test_servertime_far_future_alarm"
+
+        req = sync.QueryAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+        responses = xclient.flush_responses(timeout=1.0)
+        replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
+
+        assert xserver.is_alive, "Xserver crashed during test_servertime_far_future_alarm"
+        assert len(replies) > 0, "No reply received for QueryAlarm"
+        reply = sync.QueryAlarmReply.from_bytes(replies[0].data)
+        assert (reply.wait_value_hi, reply.wait_value_lo) == (
+            INT64_MAX >> 32,
+            INT64_MAX & 0xFFFFFFFF,
+        ), (
+            "Far-future alarm threshold changed to "
+            f"({reply.wait_value_hi}, {reply.wait_value_lo})"
+        )
+        assert reply.state == sync.SyncAlarmActive, (
+            f"Far-future alarm state changed to {reply.state}"
+        )
+
+        req = sync.DestroyAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
