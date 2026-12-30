@@ -985,6 +985,142 @@ class TestSyncAlarmValues:
         req = sync.DestroyAlarmRequest(opcode, alarm_id)
         xclient.send_request(req)
 
+    def test_change_alarm_rejected_atomic(self, xserver, sync_xclient):
+        """Rejected ChangeAlarm requests leave every attribute untouched.
+
+        Each attempt below fails validation in a different way. The
+        alarm starts with non-default wait value, delta and counter,
+        so the final QueryAlarm shows whether any rejected change
+        leaked into the live trigger, delta or event selection.
+        """
+        xclient, opcode = sync_xclient
+
+        counter_id = xclient.alloc_id()
+        req = sync.CreateCounterRequest(opcode, counter_id, 0, 0)
+        xclient.send_request(req)
+
+        max_counter_id = xclient.alloc_id()
+        req = sync.CreateCounterRequest(
+            opcode,
+            max_counter_id,
+            INT64_MAX >> 32,
+            INT64_MAX & 0xFFFFFFFF,
+        )
+        xclient.send_request(req)
+
+        alarm_id = xclient.alloc_id()
+        mask = (
+            sync.SyncCACounter
+            | sync.SyncCAValue
+            | sync.SyncCATestType
+            | sync.SyncCADelta
+            | sync.SyncCAEvents
+        )
+        values = struct.pack(
+            "<I iI I iI I",
+            counter_id,
+            0,
+            5,
+            sync.SyncPositiveComparison,
+            0,
+            2,
+            1,
+        )
+        req = sync.CreateAlarmRequest(opcode, alarm_id, mask, values)
+        xclient.send_request(req)
+
+        errors = xclient.flush_responses(timeout=0.5)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+        assert xserver.is_alive, "Xserver crashed during test_change_alarm_rejected_atomic setup"
+        assert errors == [], f"Errors during alarm creation: {errors}"
+
+        bogus_counter_id = xclient.alloc_id()
+        attempts = [
+            (
+                "counter None with relative value",
+                sync.SyncCACounter | sync.SyncCAValueType | sync.SyncCAValue,
+                struct.pack("<I I iI", 0, sync.SyncRelative, 0, 1),
+                X11Errors.BadMatch,
+            ),
+            (
+                "unused counter id",
+                sync.SyncCACounter | sync.SyncCAValue,
+                struct.pack("<I iI", bogus_counter_id, 0, 99),
+                None,
+            ),
+            (
+                "relative value overflow",
+                sync.SyncCACounter | sync.SyncCAValueType | sync.SyncCAValue,
+                struct.pack("<I I iI", max_counter_id, sync.SyncRelative, 0, 1),
+                X11Errors.BadValue,
+            ),
+            (
+                "invalid value type",
+                sync.SyncCAValueType | sync.SyncCAValue,
+                struct.pack("<I iI", 2, 0, 99),
+                X11Errors.BadValue,
+            ),
+            (
+                "positive comparison with negative delta",
+                sync.SyncCATestType | sync.SyncCADelta,
+                struct.pack("<I iI", sync.SyncPositiveComparison, -1, 0xFFFFFFFF),
+                X11Errors.BadMatch,
+            ),
+        ]
+        for label, attempt_mask, attempt_values, expected_error in attempts:
+            req = sync.ChangeAlarmRequest(opcode, alarm_id, attempt_mask, attempt_values)
+            xclient.send_request(req)
+            errors = xclient.flush_responses(timeout=1.0)
+            errors = [e for e in errors if isinstance(e, X11Error)]
+
+            assert xserver.is_alive, (
+                f"Xserver crashed during rejected ChangeAlarm ({label})"
+            )
+            assert len(errors) == 1, (
+                f"Rejected ChangeAlarm ({label}) produced {errors}, expected one error"
+            )
+            if expected_error is not None:
+                assert errors[0] == expected_error, (
+                    f"Rejected ChangeAlarm ({label}) returned {errors[0]}, "
+                    f"expected {expected_error}"
+                )
+
+        req = sync.QueryAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+        responses = xclient.flush_responses(timeout=1.0)
+        replies = [r for r in responses if isinstance(r, X11Reply) and r.data[0] == 1]
+
+        assert xserver.is_alive, "Xserver crashed during test_change_alarm_rejected_atomic"
+        assert len(replies) > 0, "No reply received for QueryAlarm"
+        reply = sync.QueryAlarmReply.from_bytes(replies[0].data)
+        assert reply.counter == counter_id, (
+            f"Rejected ChangeAlarm changed the counter to {reply.counter}"
+        )
+        assert (reply.wait_value_hi, reply.wait_value_lo) == (0, 5), (
+            "Rejected ChangeAlarm changed the wait value to "
+            f"({reply.wait_value_hi}, {reply.wait_value_lo})"
+        )
+        assert reply.test_type == sync.SyncPositiveComparison, (
+            f"Rejected ChangeAlarm changed the test type to {reply.test_type}"
+        )
+        assert (reply.delta_hi, reply.delta_lo) == (0, 2), (
+            "Rejected ChangeAlarm changed the delta to "
+            f"({reply.delta_hi}, {reply.delta_lo})"
+        )
+        assert reply.events == 1, (
+            f"Rejected ChangeAlarm changed the events flag to {reply.events}"
+        )
+        assert reply.state == sync.SyncAlarmActive, (
+            f"Rejected ChangeAlarm changed the alarm state to {reply.state}"
+        )
+
+        req = sync.DestroyAlarmRequest(opcode, alarm_id)
+        xclient.send_request(req)
+        req = sync.DestroyCounterRequest(opcode, counter_id)
+        xclient.send_request(req)
+        req = sync.DestroyCounterRequest(opcode, max_counter_id)
+        xclient.send_request(req)
+
     def test_servertime_alarm_rearm(self, xserver, sync_xclient):
         """A relative SERVERTIME alarm rearms by its delta after firing.
 
