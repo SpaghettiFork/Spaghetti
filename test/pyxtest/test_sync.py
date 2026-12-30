@@ -502,6 +502,126 @@ class TestSyncChangeCounter:
         finally:
             client_b.close()
 
+    def test_change_counter_freed_sibling_no_double_fire(self, xserver, sync_xclient):
+        """Freeing an Await sibling mid-traversal must not refire triggers.
+
+        The transition alarm is created first, so the two Await
+        triggers registered afterwards sit ahead of it in the
+        counter's trigger list. Setting the counter fires the first
+        Await trigger, which frees both Await list nodes; the
+        traversal cursor must advance to the transition alarm and
+        fire it once, instead of restarting from the list head and
+        firing it a second time for the same counter change.
+        """
+        client_a, opcode = sync_xclient
+        ext = client_a.query_extension(Extension.SYNC)
+        alarm_notify_type = ext.first_event + sync.SyncAlarmNotify
+
+        counter_id = client_a.alloc_id()
+        req = sync.CreateCounterRequest(
+            opcode=opcode,
+            counter_id=counter_id,
+            initial_value_hi=0,
+            initial_value_lo=0,
+        )
+        client_a.send_request(req.to_bytes())
+        client_a.flush_responses(timeout=0.5)
+
+        alarm_id = client_a.alloc_id()
+        mask = (
+            sync.SyncCACounter
+            | sync.SyncCAValue
+            | sync.SyncCATestType
+            | sync.SyncCADelta
+        )
+        values = struct.pack(
+            "<I iI I iI",
+            counter_id,
+            0,
+            5,
+            sync.SyncPositiveTransition,
+            0,
+            0,
+        )
+        req = sync.CreateAlarmRequest(opcode, alarm_id, mask, values)
+        client_a.send_request(req.to_bytes())
+        errors = client_a.flush_responses(timeout=0.5)
+        errors = [e for e in errors if isinstance(e, X11Error)]
+        assert xserver.is_alive, "Xserver crashed during transition alarm setup"
+        assert errors == [], f"Errors during transition alarm creation: {errors}"
+
+        cond = (
+            counter_id,
+            sync.SyncAbsolute,
+            0,
+            1,
+            sync.SyncPositiveComparison,
+            0,
+            0,
+        )
+        req = sync.AwaitRequest(opcode=opcode, conditions=[cond, cond])
+        client_a.send_request(req.to_bytes())
+        time.sleep(0.3)
+
+        client_b = RawX11Connection.connect(xserver.display_num)
+        try:
+            ext_b = client_b.query_extension(Extension.SYNC)
+            assert ext_b is not None
+            req = sync.InitializeRequest(opcode=ext_b.opcode)
+            client_b.send_request(req.to_bytes())
+            client_b.recv_response(timeout=5.0)
+
+            req = sync.SetCounterRequest(
+                opcode=ext_b.opcode,
+                counter_id=counter_id,
+                value_hi=0,
+                value_lo=100,
+            )
+            client_b.send_request(req.to_bytes())
+            client_b.sync()
+
+            assert xserver.is_alive, (
+                "Server crashed during SyncChangeCounter traversal"
+            )
+        finally:
+            client_b.close()
+
+        notify_count = 0
+        deadline = time.monotonic() + 5.0
+        while True:
+            assert time.monotonic() < deadline, (
+                f"Timed out collecting events, transition alarm fired {notify_count} times"
+            )
+            response = client_a.recv_response(timeout=0.5)
+            if response is None:
+                break
+            assert not isinstance(response, X11Error), (
+                f"Error on client A during traversal test: {response}"
+            )
+            if response.data[0] != alarm_notify_type:
+                continue
+            event = sync.AlarmNotifyEvent.from_bytes(response.data)
+            if event.alarm_id == alarm_id:
+                notify_count += 1
+
+        assert xserver.is_alive, "Xserver crashed during SyncChangeCounter traversal"
+        assert notify_count == 1, (
+            f"Transition alarm fired {notify_count} times for one counter "
+            "change, expected exactly once"
+        )
+
+        req = sync.QueryCounterRequest(opcode=opcode, counter_id=counter_id)
+        client_a.send_request(req)
+        response = client_a.recv_response(timeout=2.0)
+        assert isinstance(response, X11Reply) and response.data[0] == 1, (
+            f"Expected QueryCounter reply on client A, got {response}"
+        )
+        reply = sync.QueryCounterReply.from_bytes(response.data)
+        assert (reply.value_hi, reply.value_lo) == (0, 100), (
+            "QueryCounter on client A returned "
+            f"({reply.value_hi}, {reply.value_lo}), expected (0, 100)"
+        )
+
 
 class TestSyncCounterValues:
     """Tests for SYNC counter value handling (from test/sync/sync.c)."""
