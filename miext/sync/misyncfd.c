@@ -34,7 +34,6 @@ static DevPrivateKeyRec syncFdScreenPrivateKey;
 
 typedef struct _SyncFdScreenPrivate {
     SyncFdScreenFuncsRec        funcs;
-    CloseScreenProcPtr          CloseScreen;
 } SyncFdScreenPrivateRec, *SyncFdScreenPrivatePtr;
 
 static inline SyncFdScreenPrivatePtr sync_fd_screen_priv(ScreenPtr pScreen)
@@ -78,17 +77,6 @@ miSyncGetFdScreenFuncs(ScreenPtr pScreen)
     return &priv->funcs;
 }
 
-static Bool
-miSyncFdCloseScreen(ScreenPtr pScreen)
-{
-    SyncFdScreenPrivatePtr      priv = sync_fd_screen_priv(pScreen);
-
-    pScreen->CloseScreen = priv->CloseScreen;
-    free(priv);
-
-    return (*pScreen->CloseScreen) (pScreen);
-}
-
 Bool miSyncFdScreenInit(ScreenPtr pScreen,
                                   const SyncFdScreenFuncsRec *funcs)
 {
@@ -115,9 +103,6 @@ Bool miSyncFdScreenInit(ScreenPtr pScreen,
      */
 
     priv->funcs = *funcs;
-
-    priv->CloseScreen = pScreen->CloseScreen;
-    pScreen->CloseScreen = miSyncFdCloseScreen;
 
     dixSetPrivate(&pScreen->devPrivates, &syncFdScreenPrivateKey, priv);
 
