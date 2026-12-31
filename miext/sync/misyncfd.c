@@ -92,14 +92,14 @@ Bool miSyncFdScreenInit(ScreenPtr pScreen,
     if (priv->funcs.version != 0)
         return FALSE;
 
-    if (!miSyncSetup(pScreen))
-        return FALSE;
-
     /* Will require version checks when there are multiple versions
      * of the funcs structure
      */
 
     priv->funcs = *funcs;
+
+    if (!miSyncSetup(pScreen))
+        return FALSE;
 
     return TRUE;
 }
