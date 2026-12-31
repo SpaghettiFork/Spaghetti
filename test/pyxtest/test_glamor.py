@@ -3,11 +3,12 @@
 # Security tests for glamor font rendering vulnerabilities.
 
 import os
+import struct
 import tempfile
 
 import pytest
-from proto import pcf, x11
-from xclient import X11Error
+from proto import pcf, render, x11
+from xclient import Extension, X11Error, X11Reply
 
 
 class TestGlamorFontAtlas:
@@ -181,3 +182,139 @@ class TestGlamorFontAtlas:
                 "Server crashed - glamor_font_get heap corruption "
                 "due to malicious per-glyph metrics (ZDI-CAN-30498)"
             )
+
+class TestGlamorCompositeRepeatingClip:
+    """A repeating picture must draw when the clip starts away from origin.
+
+    glamor_composite_clipped_region() used the request origin rather than
+    the clipped extent origin when checking whether a composite could use
+    glamor_copy(). A clip region starting at x=64 with width 64 passed the
+    bounds check for a 64-wide source but the copy read from x=64..127.
+    """
+
+    def test_repeat_clip_offset(self, xserver, xclient):
+        conn = xclient
+        ext = conn.query_extension(Extension.RENDER)
+        if not ext:
+            pytest.skip("RENDER extension not available")
+
+        conn.send_request(render.QueryVersionRequest(opcode=ext.opcode))
+        resp = conn.recv_response(timeout=5.0)
+        if not isinstance(resp, X11Reply):
+            pytest.skip("Render QueryVersion failed")
+
+        conn.send_request(render.QueryPictFormatsRequest(opcode=ext.opcode))
+        resp = conn.recv_response(timeout=5.0)
+        assert isinstance(resp, X11Reply), "QueryPictFormats failed"
+        formats = render.QueryPictFormatsReply.from_reply(
+            resp.data, conn._byte_order
+        )
+        format_id = 0
+        for fmt in formats.formats:
+            if fmt.type == 1 and fmt.depth == conn.root_depth:
+                format_id = fmt.id
+                break
+        if format_id == 0:
+            pytest.skip("No PictFormat matching the root depth")
+
+        tile = conn.create_pixmap(width=64, height=64)
+        dest = conn.create_pixmap(width=128, height=64)
+
+        tile_gc = conn.alloc_id()
+        conn.send_request(
+            x11.CreateGCRequest(
+                cid=tile_gc,
+                drawable=tile,
+                values={x11.CreateGCRequest.GCForeground: 0xFFFFFF},
+            )
+        )
+        conn.send_request(
+            x11.PolyFillRectangleRequest(
+                drawable=tile,
+                gc=tile_gc,
+                rectangles=[(0, 0, 64, 64)],
+            )
+        )
+
+        dest_gc = conn.alloc_id()
+        conn.send_request(
+            x11.CreateGCRequest(
+                cid=dest_gc,
+                drawable=dest,
+                values={x11.CreateGCRequest.GCForeground: 0},
+            )
+        )
+        conn.send_request(
+            x11.PolyFillRectangleRequest(
+                drawable=dest,
+                gc=dest_gc,
+                rectangles=[(0, 0, 128, 64)],
+            )
+        )
+
+        src_pic = conn.alloc_id()
+        dst_pic = conn.alloc_id()
+        conn.send_request(
+            render.CreatePictureRequest(
+                opcode=ext.opcode,
+                picture_id=src_pic,
+                drawable=tile,
+                format_id=format_id,
+                values={
+                    render.CreatePictureRequest.CPRepeat:
+                        render.CreatePictureRequest.RepeatNormal,
+                },
+            )
+        )
+        resp = conn.sync()
+        assert not isinstance(resp, X11Error), f"CreatePicture src failed: {resp}"
+        conn.send_request(
+            render.CreatePictureRequest(
+                opcode=ext.opcode,
+                picture_id=dst_pic,
+                drawable=dest,
+                format_id=format_id,
+            )
+        )
+        resp = conn.sync()
+        assert not isinstance(resp, X11Error), f"CreatePicture dst failed: {resp}"
+        conn.send_request(
+            render.SetPictureClipRectanglesRequest(
+                opcode=ext.opcode,
+                picture=dst_pic,
+                rectangles=[(64, 0, 64, 64)],
+            )
+        )
+        conn.send_request(
+            render.CompositeRequest(
+                opcode=ext.opcode,
+                op=1,  # PictOpSrc
+                src=src_pic,
+                mask=0,
+                dst=dst_pic,
+                width=128,
+                height=64,
+            )
+        )
+
+        resp = conn.sync()
+        assert not isinstance(resp, X11Error), f"Composite failed: {resp}"
+        assert xserver.is_alive, "Server crashed during clipped composite"
+
+        conn.send_request(
+            x11.GetImageRequest(
+                format=2,  # ZPixmap
+                drawable=dest,
+                x=96,
+                y=0,
+                width=1,
+                height=1,
+                plane_mask=0xFFFFFFFF,
+            )
+        )
+        resp = conn.recv_response(timeout=5.0)
+        assert isinstance(resp, X11Reply), "GetImage failed"
+        pixel = struct.unpack_from(f"{conn._byte_order}I", resp.data, 32)[0]
+        assert (pixel & 0xFFFFFF) == 0xFFFFFF, (
+            f"clipped repeating composite drew {pixel:#x}, expected white"
+        )
