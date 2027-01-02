@@ -41,6 +41,9 @@ NSString * const XQuartzPrefKeySyncPasteboardToClipboard = @"sync_pasteboard_to_
 NSString * const XQuartzPrefKeySyncPasteboardToPrimary = @"sync_pasteboard_to_primary";
 NSString * const XQuartzPrefKeySyncClipboardToPasteBoard = @"sync_clipboard_to_pasteboard";
 NSString * const XQuartzPrefKeySyncPrimaryOnSelect = @"sync_primary_on_select";
+NSString * const XQuartzPrefKeySyncPasteboardConcealed = @"sync_pasteboard_concealed";
+NSString * const XQuartzPrefKeySyncPasteboardFromUntrustedClients = @"sync_pasteboard_from_untrusted_clients";
+NSString * const XQuartzPrefKeyDragAndDrop = @"drag_and_drop";
 
 @implementation NSUserDefaults (XQuartzDefaults)
 
@@ -133,6 +136,9 @@ NSString * const XQuartzPrefKeySyncPrimaryOnSelect = @"sync_primary_on_select";
             XQuartzPrefKeySyncPasteboardToPrimary : @(YES),
             XQuartzPrefKeySyncClipboardToPasteBoard : @(YES),
             XQuartzPrefKeySyncPrimaryOnSelect : @(NO),
+            XQuartzPrefKeySyncPasteboardConcealed : @(NO),
+            XQuartzPrefKeySyncPasteboardFromUntrustedClients : @(YES),
+            XQuartzPrefKeyDragAndDrop : @(YES),
         };
 
         [defaults registerDefaults:defaultDefaultsDict];

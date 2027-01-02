@@ -95,6 +95,21 @@ static RESTYPE RTFence;
 static struct xorg_list SysCounterList;
 static int SyncNumInvalidCounterWarnings = 0;
 
+typedef struct _SyncCounterUpdate {
+    SyncCounter *counter;
+    SyncTriggerList *next;
+    struct _SyncCounterUpdate *previous;
+} SyncCounterUpdate;
+
+static SyncCounterUpdate *syncCounterUpdate;
+
+typedef struct {
+    SysCounterInfo info;
+    struct xorg_list pendingBrackets;
+} SyncSystemCounter;
+
+static struct xorg_list *syncBracketBatch;
+
 #define MAX_INVALID_COUNTER_WARNINGS	   5
 
 static const char *WARN_INVALID_COUNTER_COMPARE =
@@ -124,6 +139,18 @@ SysCounterGetPrivate(SyncCounter *counter)
     BUG_WARN(!IsSystemCounter(counter));
 
     return counter->pSysCounterInfo ? counter->pSysCounterInfo->private : NULL;
+}
+
+static inline int64_t
+SyncValueFromWords(CARD32 high, CARD32 low)
+{
+    const int64_t word_base = INT64_C(1) << 32;
+    int64_t signed_high = high;
+
+    if (high > INT32_MAX)
+        signed_high -= word_base;
+
+    return signed_high * word_base + low;
 }
 
 static Bool
@@ -162,6 +189,14 @@ SyncDeleteTriggerFromSyncObject(SyncTrigger * pTrigger)
 
     while (pCur) {
         if (pCur->pTrigger == pTrigger) {
+            SyncCounterUpdate *update;
+
+            /* Advance any active traversal waiting to visit this node. */
+            for (update = syncCounterUpdate; update; update = update->previous) {
+                if (update->next == pCur)
+                    update->next = pCur->next;
+            }
+
             if (pPrev)
                 pPrev->next = pCur->next;
             else
@@ -188,11 +223,33 @@ SyncDeleteTriggerFromSyncObject(SyncTrigger * pTrigger)
     }
 }
 
+static void
+SyncLinkTriggerToSyncObject(SyncTrigger *pTrigger)
+{
+    /* Failure is not an option, it's succeed or burst! */
+    SyncTriggerList *pCur = XNFalloc(sizeof(*pCur));
+
+    pCur->pTrigger = pTrigger;
+    pCur->next = pTrigger->pSync->pTriglist;
+    pTrigger->pSync->pTriglist = pCur;
+
+    if (SYNC_COUNTER == pTrigger->pSync->type) {
+        SyncCounter *pCounter = (SyncCounter *) pTrigger->pSync;
+
+        if (IsSystemCounter(pCounter))
+            SyncComputeBracketValues(pCounter);
+    }
+    else if (SYNC_FENCE == pTrigger->pSync->type) {
+        SyncFence *pFence = (SyncFence *) pTrigger->pSync;
+
+        pFence->funcs.AddTrigger(pTrigger);
+    }
+}
+
 int
-SyncAddTriggerToSyncObject(SyncTrigger * pTrigger)
+SyncAddTriggerToSyncObject(SyncTrigger *pTrigger)
 {
     SyncTriggerList *pCur;
-    SyncCounter *pCounter;
 
     if (!pTrigger->pSync)
         return Success;
@@ -203,25 +260,7 @@ SyncAddTriggerToSyncObject(SyncTrigger * pTrigger)
             return Success;
     }
 
-    /* Failure is not an option, it's succeed or burst! */
-    pCur = XNFalloc(sizeof(SyncTriggerList));
-
-    pCur->pTrigger = pTrigger;
-    pCur->next = pTrigger->pSync->pTriglist;
-    pTrigger->pSync->pTriglist = pCur;
-
-    if (SYNC_COUNTER == pTrigger->pSync->type) {
-        pCounter = (SyncCounter *) pTrigger->pSync;
-
-        if (IsSystemCounter(pCounter))
-            SyncComputeBracketValues(pCounter);
-    }
-    else if (SYNC_FENCE == pTrigger->pSync->type) {
-        SyncFence *pFence = (SyncFence *) pTrigger->pSync;
-
-        pFence->funcs.AddTrigger(pTrigger);
-    }
-
+    SyncLinkTriggerToSyncObject(pTrigger);
     return Success;
 }
 
@@ -315,13 +354,12 @@ SyncCheckTriggerFence(SyncTrigger * pTrigger, int64_t unused)
 }
 
 static int
-SyncInitTrigger(ClientPtr client, SyncTrigger * pTrigger, XID syncObject,
-                RESTYPE resType, Mask changes)
+SyncPrepareTrigger(ClientPtr client, SyncTrigger *pTrigger, XID syncObject,
+                   RESTYPE resType, Mask changes, SyncObject **pResultSync)
 {
     SyncObject *pSync = pTrigger->pSync;
     SyncCounter *pCounter = NULL;
     int rc;
-    Bool newSyncObject = FALSE;
 
     if (changes & XSyncCACounter) {
         if (syncObject == None)
@@ -400,25 +438,40 @@ SyncInitTrigger(ClientPtr client, SyncTrigger * pTrigger, XID syncObject,
         }
     }
 
-    if (changes & XSyncCACounter) {
-        if (pSync != pTrigger->pSync) { /* new counter for trigger */
-            SyncDeleteTriggerFromSyncObject(pTrigger);
-            pTrigger->pSync = pSync;
-            newSyncObject = TRUE;
-        }
-    }
-
-    /*  we wait until we're sure there are no errors before registering
-     *  a new counter on a trigger
-     */
-    if (newSyncObject) {
-        SyncAddTriggerToSyncObject(pTrigger);
-    }
-    else if (pCounter && IsSystemCounter(pCounter)) {
-        SyncComputeBracketValues(pCounter);
-    }
-
+    *pResultSync = pSync;
     return Success;
+}
+
+static void
+SyncApplyTriggerObject(SyncTrigger *pTrigger, SyncObject *pSync)
+{
+    if (pSync != pTrigger->pSync) {
+        SyncDeleteTriggerFromSyncObject(pTrigger);
+        pTrigger->pSync = pSync;
+        if (pSync)
+            SyncLinkTriggerToSyncObject(pTrigger);
+    }
+    else if (pSync && pSync->type == SYNC_COUNTER) {
+        SyncCounter *pCounter = (SyncCounter *) pSync;
+
+        if (IsSystemCounter(pCounter))
+            SyncComputeBracketValues(pCounter);
+    }
+}
+
+static int
+SyncInitTrigger(ClientPtr client, SyncTrigger *pTrigger, XID syncObject,
+                RESTYPE resType, Mask changes)
+{
+    SyncObject *pSync;
+    int status;
+
+    status = SyncPrepareTrigger(client, pTrigger, syncObject, resType, changes,
+                                &pSync);
+    if (status == Success)
+        SyncApplyTriggerObject(pTrigger, pSync);
+
+    return status;
 }
 
 /*  AlarmNotify events happen in response to actions taken on an Alarm or
@@ -525,109 +578,77 @@ SyncAlarmCounterDestroyed(SyncTrigger * pTrigger)
     pTrigger->pSync = NULL;
 }
 
-/*  This function is called when an alarm "goes off."
+/*
+ * Advance by whole periods to the first threshold past the counter.
+ * The distance and delta magnitude can exceed INT64_MAX.
+ */
+static inline Bool
+SyncAdvanceComparison(int64_t *value, int64_t counter, int64_t threshold,
+                      int64_t delta)
+{
+    int64_t offset;
+
+    if (delta > 0) {
+        uint64_t distance = (uint64_t) counter - (uint64_t) threshold;
+
+        offset = delta - (int64_t) (distance % (uint64_t) delta);
+    }
+    else {
+        uint64_t distance = (uint64_t) threshold - (uint64_t) counter;
+        uint64_t magnitude = UINT64_C(0) - (uint64_t) delta;
+
+        offset = delta + (int64_t) (distance % magnitude);
+    }
+
+    return checked_int64_add(value, counter, offset);
+}
+
+/*
+ *  This function is called when an alarm "goes off."
  *  It is plugged into pTrigger->TriggerFired (for alarm triggers).
  */
 static void
-SyncAlarmTriggerFired(SyncTrigger * pTrigger)
+SyncAlarmTriggerFired(SyncTrigger *pTrigger)
 {
     SyncAlarm *pAlarm = (SyncAlarm *) pTrigger;
-    SyncCounter *pCounter;
-    int64_t new_test_value;
+    SyncCounter *pCounter = (SyncCounter *) pTrigger->pSync;
+    int64_t new_test_value = pTrigger->test_value;
+    int64_t delta = pAlarm->delta;
+    Bool comparison = pTrigger->test_type == XSyncPositiveComparison ||
+                      pTrigger->test_type == XSyncNegativeComparison;
+    Bool overflow;
 
     if (!SyncCheckWarnIsCounter(pTrigger->pSync, WARN_INVALID_COUNTER_ALARM))
         return;
 
-    pCounter = (SyncCounter *) pTrigger->pSync;
-
-    /* no need to check alarm unless it's active */
     if (pAlarm->state != XSyncAlarmActive)
         return;
 
-    /*  " if the counter value is None, or if the delta is 0 and
-     *    the test-type is PositiveComparison or NegativeComparison,
-     *    no change is made to value (test-value) and the alarm
-     *    state is changed to Inactive before the event is generated."
-     */
-    if (pCounter == NULL || (pAlarm->delta == 0
-                             && (pAlarm->trigger.test_type ==
-                                 XSyncPositiveComparison ||
-                                 pAlarm->trigger.test_type ==
-                                 XSyncNegativeComparison)))
+    if (!pCounter || (comparison && delta == 0)) {
         pAlarm->state = XSyncAlarmInactive;
+    }
+    else {
+        if (comparison)
+            overflow = SyncAdvanceComparison(&new_test_value, pCounter->value,
+                                             pTrigger->test_value, delta);
+        else
+            overflow = checked_int64_add(&new_test_value,
+                                         pTrigger->test_value, delta);
 
-    new_test_value = pAlarm->trigger.test_value;
-
-    if (pAlarm->state == XSyncAlarmActive) {
-        Bool overflow;
-        int64_t oldvalue;
-        SyncTrigger *paTrigger = &pAlarm->trigger;
-        SyncCounter *paCounter;
-
-        if (!SyncCheckWarnIsCounter(paTrigger->pSync,
-                                    WARN_INVALID_COUNTER_ALARM))
-            return;
-
-        paCounter = (SyncCounter *) pTrigger->pSync;
-        oldvalue  = paTrigger->test_value;
-
-        /* "The alarm is updated by repeatedly adding delta to the
-         *  value of the trigger and re-initializing it until it
-         *  becomes FALSE."
-         */
-        if (paTrigger->test_type == XSyncPositiveComparison ||
-            paTrigger->test_type == XSyncNegativeComparison) {
-
-            int64_t diff, steps, advance;
-
-            if (checked_int64_subtract(&diff, paCounter->value,
-                                       paTrigger->test_value)) {
-                overflow = TRUE;
-            }
-            else if (pAlarm->delta == -1 && diff == INT64_MIN) {
-                /* INT64_MIN / -1 is not representable as int64_t */
-                overflow = TRUE;
-            }
-            else {
-                steps = diff / pAlarm->delta + 1;
-
-                if (checked_int64_multiply(&advance, steps, pAlarm->delta))
-                    overflow = TRUE;
-                else
-                    overflow = checked_int64_add(&paTrigger->test_value,
-                                                 paTrigger->test_value, advance);
-            }
-
-#ifdef DEBUG
-            BUG_WARN(!overflow &&
-                     (*paTrigger->CheckTrigger) (paTrigger, paCounter->value));
-#endif
-        } else {
-            overflow = checked_int64_add(&paTrigger->test_value,
-                                         paTrigger->test_value, pAlarm->delta);
-        }
-
-        new_test_value = paTrigger->test_value;
-        paTrigger->test_value = oldvalue;
-
-        /* "If this update would cause value to fall outside the range
-         *  for an INT64...no change is made to value (test-value) and
-         *  the alarm state is changed to Inactive before the event is
-         *  generated."
-         */
         if (overflow) {
-            new_test_value = oldvalue;
+            new_test_value = pTrigger->test_value;
             pAlarm->state = XSyncAlarmInactive;
         }
     }
-    /*  The AlarmNotify event has to have the "new state of the alarm"
-     *  which we can't be sure of until this point.  However, it has
-     *  to have the "old" trigger test value.  That's the reason for
-     *  all the newvalue/oldvalue shuffling above.  After we send the
-     *  events, give the trigger its new test value.
-     */
+
+    /* AlarmNotify carries the old threshold and the new alarm state. */
     SyncSendAlarmNotifyEvents(pAlarm);
-    pTrigger->test_value = new_test_value;
+
+    if (pTrigger->test_value != new_test_value) {
+        pTrigger->test_value = new_test_value;
+        if (IsSystemCounter(pCounter))
+            SyncComputeBracketValues(pCounter);
+    }
 }
 
 /*  This function is called when an Await unblocks, either as a result
@@ -663,7 +684,6 @@ SyncAwaitTriggerFired(SyncTrigger * pTrigger)
      */
     for (; numwaits; numwaits--, pAwait++) {
         int64_t diff;
-        Bool diffgreater, diffequal;
 
         /* "A CounterNotify event with the destroyed flag set to TRUE is
          *  always generated if the counter for one of the triggers is
@@ -680,16 +700,13 @@ SyncAwaitTriggerFired(SyncTrigger * pTrigger)
             /* "The difference between the counter and the test value is
              *  calculated by subtracting the test value from the value of
              *  the counter."
-             * 
+             *
              * "If the difference lies outside the range for an INT64, an
              *  event is not generated."
              */
             if (checked_int64_subtract(&diff, pCounter->value,
-                                              pAwait->trigger.test_value))
+                                       pAwait->trigger.test_value))
                 continue;
-
-            diffgreater = diff > pAwait->event_threshold;
-            diffequal = diff == pAwait->event_threshold;
 
             /* "If the test-type is PositiveTransition or
              *  PositiveComparison, a CounterNotify event is generated if
@@ -701,13 +718,10 @@ SyncAwaitTriggerFired(SyncTrigger * pTrigger)
 
             if (((pAwait->trigger.test_type == XSyncPositiveComparison ||
                   pAwait->trigger.test_type == XSyncPositiveTransition)
-                 && (diffgreater || diffequal))
-                ||
+                 && diff >= pAwait->event_threshold) ||
                 ((pAwait->trigger.test_type == XSyncNegativeComparison ||
                   pAwait->trigger.test_type == XSyncNegativeTransition)
-                 && (!diffgreater)      /* less or equal */
-                )
-                ) {
+                 && diff <= pAwait->event_threshold)) {
                 ppAwait[num_events++] = pAwait;
             }
         }
@@ -736,49 +750,31 @@ SyncUpdateCounter(SyncCounter *pCounter, int64_t newval)
  *  any triggers depending on the counter will be checked.
  */
 void
-SyncChangeCounter(SyncCounter * pCounter, int64_t newval)
+SyncChangeCounter(SyncCounter *pCounter, int64_t newval)
 {
-    SyncTriggerList *ptl, *pnext;
-    int64_t oldval;
+    SyncCounterUpdate update = {
+        .counter = pCounter,
+        .previous = syncCounterUpdate,
+    };
+    SyncTriggerList *ptl;
+    int64_t oldval = SyncUpdateCounter(pCounter, newval);
 
-    oldval = SyncUpdateCounter(pCounter, newval);
+    syncCounterUpdate = &update;
+    for (ptl = pCounter->sync.pTriglist; ptl; ptl = update.next) {
+        SyncTrigger *pTrigger = ptl->pTrigger;
 
-    /* run through triggers to see if any become true */
-    for (ptl = pCounter->sync.pTriglist; ptl; ptl = pnext) {
-        pnext = ptl->next;
-        if ((*ptl->pTrigger->CheckTrigger) (ptl->pTrigger, oldval)) {
-            (*ptl->pTrigger->TriggerFired) (ptl->pTrigger);
-            /* TriggerFired may have called SyncDeleteTriggerFromSyncObject
-             * for sibling triggers in the same Await group, freeing their
-             * trigger list nodes - potentially including pnext. Verify
-             * pnext is still on the counter's trigger list; if not,
-             * restart from the list head.
-             *
-             * Unlike miSyncTriggerFence() we cannot use a do/while
-             * restart loop here: counter trigger lists may contain alarm
-             * triggers which are not removed after firing and would cause
-             * an infinite loop when delta is 0.
-             */
-            if (pnext) {
-                SyncTriggerList *tmp;
-                for (tmp = pCounter->sync.pTriglist; tmp; tmp = tmp->next) {
-                    if (tmp == pnext)
-                        break;
-                }
-                if (!tmp)
-                    pnext = pCounter->sync.pTriglist;
-            }
-        }
+        update.next = ptl->next;
+        if ((*pTrigger->CheckTrigger) (pTrigger, oldval))
+            (*pTrigger->TriggerFired) (pTrigger);
     }
+    syncCounterUpdate = update.previous;
 
-
-    if (IsSystemCounter(pCounter)) {
+    if (IsSystemCounter(pCounter))
         SyncComputeBracketValues(pCounter);
-    }
 }
 
 /* loosely based on dix/events.c/EventSelectForWindow */
-static Bool
+static int
 SyncEventSelectForAlarm(SyncAlarm * pAlarm, ClientPtr client, Bool wantevents)
 {
     SyncAlarmClientList *pClients;
@@ -848,6 +844,7 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
     XSyncCounter counter;
     Mask origmask = mask;
     SyncTrigger trigger;
+    SyncObject *pSync;
     Bool select_events_changed = FALSE;
     Bool select_events_value = FALSE;
     int64_t delta;
@@ -863,31 +860,31 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
         switch (index2) {
         case XSyncCACounter:
             mask &= ~XSyncCACounter;
-            /* sanity check in SyncInitTrigger */
+            /* sanity check in SyncPrepareTrigger */
             counter = *values++;
             break;
 
         case XSyncCAValueType:
             mask &= ~XSyncCAValueType;
-            /* sanity check in SyncInitTrigger */
+            /* sanity check in SyncPrepareTrigger */
             trigger.value_type = *values++;
             break;
 
         case XSyncCAValue:
             mask &= ~XSyncCAValue;
-            trigger.wait_value = ((int64_t)values[0] << 32) | values[1];
+            trigger.wait_value = SyncValueFromWords(values[0], values[1]);
             values += 2;
             break;
 
         case XSyncCATestType:
             mask &= ~XSyncCATestType;
-            /* sanity check in SyncInitTrigger */
+            /* sanity check in SyncPrepareTrigger */
             trigger.test_type = *values++;
             break;
 
         case XSyncCADelta:
             mask &= ~XSyncCADelta;
-            delta = ((int64_t)values[0] << 32) | values[1];
+            delta = SyncValueFromWords(values[0], values[1]);
             values += 2;
             break;
 
@@ -905,12 +902,6 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
             client->errorValue = mask;
             return BadValue;
         }
-    }
-
-    if (select_events_changed) {
-        status = SyncEventSelectForAlarm(pAlarm, client, select_events_value);
-        if (status != Success)
-            return status;
     }
 
     /* "If the test-type is PositiveComparison or PositiveTransition
@@ -931,12 +922,20 @@ SyncChangeAlarmAttributes(ClientPtr client, SyncAlarm * pAlarm, Mask mask,
         }
     }
 
-    /* postpone this until now, when we're sure nothing else can go wrong */
+    status = SyncPrepareTrigger(client, &trigger, counter, RTCounter,
+                                origmask & XSyncCAAllTrigger, &pSync);
+    if (status != Success)
+        return status;
+
+    if (select_events_changed) {
+        status = SyncEventSelectForAlarm(pAlarm, client, select_events_value);
+        if (status != Success)
+            return status;
+    }
+
     pAlarm->delta = delta;
     pAlarm->trigger = trigger;
-    if ((status = SyncInitTrigger(client, &pAlarm->trigger, counter, RTCounter,
-                                  origmask & XSyncCAAllTrigger)) != Success)
-        return status;
+    SyncApplyTriggerObject(&pAlarm->trigger, pSync);
 
     /* XXX spec does not really say to do this - needs clarification */
     pAlarm->state = XSyncAlarmActive;
@@ -1047,20 +1046,22 @@ SyncCreateSystemCounter(const char *name,
     SyncCounter *pCounter = SyncCreateCounter(NULL, FakeClientID(0), initial);
 
     if (pCounter) {
+        SyncSystemCounter *sys = malloc(sizeof(*sys));
         SysCounterInfo *psci;
 
-        psci = malloc(sizeof(SysCounterInfo));
-        if (!psci) {
+        if (!sys) {
             FreeResource(pCounter->sync.id, X11_RESTYPE_NONE);
             return NULL;
         }
+        xorg_list_init(&sys->pendingBrackets);
+        psci = &sys->info;
         pCounter->pSysCounterInfo = psci;
         psci->pCounter = pCounter;
         psci->name = strdup(name);
 
         if (!psci->name) {
             pCounter->pSysCounterInfo = NULL;
-            free(psci);
+            free(sys);
             FreeResource(pCounter->sync.id, X11_RESTYPE_NONE);
             return NULL;
         }
@@ -1098,10 +1099,25 @@ SyncComputeBracketValues(SyncCounter * pCounter)
     if (!pCounter)
         return;
 
+    /* SyncChangeCounter recalculates the brackets after its callbacks. */
+    for (SyncCounterUpdate *update = syncCounterUpdate; update;
+         update = update->previous) {
+        if (update->counter == pCounter)
+            return;
+    }
+
     psci = pCounter->pSysCounterInfo;
-    ct = pCounter->pSysCounterInfo->counterType;
+    ct = psci->counterType;
     if (ct == XSyncCounterNeverChanges)
         return;
+
+    if (syncBracketBatch) {
+        SyncSystemCounter *sys = container_of(psci, SyncSystemCounter, info);
+
+        if (xorg_list_is_empty(&sys->pendingBrackets))
+            xorg_list_append(&sys->pendingBrackets, syncBracketBatch);
+        return;
+    }
 
     psci->bracket_greater = LLONG_MAX;
     psci->bracket_less = LLONG_MIN;
@@ -1228,10 +1244,14 @@ FreeCounter(void *env, XID id)
         }
 
         if (IsSystemCounter(pCounter) && pCounter->pSysCounterInfo) {
-            xorg_list_del(&pCounter->pSysCounterInfo->entry);
-            free(pCounter->pSysCounterInfo->name);
-            free(pCounter->pSysCounterInfo->private);
-            free(pCounter->pSysCounterInfo);
+            SysCounterInfo *psci = pCounter->pSysCounterInfo;
+            SyncSystemCounter *sys = container_of(psci, SyncSystemCounter, info);
+
+            xorg_list_del(&sys->pendingBrackets);
+            xorg_list_del(&psci->entry);
+            free(psci->name);
+            free(psci->private);
+            free(sys);
         }
     }
 
@@ -1487,7 +1507,7 @@ ProcSyncCreateCounter(ClientPtr client)
 
     LEGAL_NEW_RESOURCE(stuff->cid, client);
 
-    initial = ((int64_t)stuff->initial_value_hi << 32) | stuff->initial_value_lo;
+    initial = SyncValueFromWords(stuff->initial_value_hi, stuff->initial_value_lo);
 
     if (!SyncCreateCounter(client, stuff->cid, initial))
         return BadAlloc;
@@ -1518,7 +1538,7 @@ ProcSyncSetCounter(ClientPtr client)
         return BadAccess;
     }
 
-    newvalue = ((int64_t)stuff->value_hi << 32) | stuff->value_lo;
+    newvalue = SyncValueFromWords(stuff->value_hi, stuff->value_lo);
     SyncChangeCounter(pCounter, newvalue);
     return Success;
 }
@@ -1547,7 +1567,7 @@ ProcSyncChangeCounter(ClientPtr client)
         return BadAccess;
     }
 
-    newvalue = (int64_t)stuff->value_hi << 32 | stuff->value_lo;
+    newvalue = SyncValueFromWords(stuff->value_hi, stuff->value_lo);
     overflow = checked_int64_add(&newvalue, newvalue, pCounter->value);
 
     if (overflow) {
@@ -1653,7 +1673,9 @@ ProcSyncAwait(ClientPtr client)
     xSyncWaitCondition *pProtocolWaitConds;
     SyncAwaitUnion *pAwaitUnion;
     SyncAwait *pAwait;
-    int status;
+    struct xorg_list bracketBatch;
+    struct xorg_list *previousBracketBatch = syncBracketBatch;
+    int status = Success;
 
     REQUEST_AT_LEAST_SIZE(xSyncAwaitReq);
 
@@ -1672,53 +1694,60 @@ ProcSyncAwait(ClientPtr client)
     if (!(pAwaitUnion = SyncAwaitPrologue(client, items)))
         return BadAlloc;
 
-    /* don't need to do any more memory allocation for this request! */
-
+    xorg_list_init(&bracketBatch);
+    syncBracketBatch = &bracketBatch;
     pProtocolWaitConds = (xSyncWaitCondition *) &stuff[1];
 
     pAwait = &(pAwaitUnion + 1)->await; /* skip over header */
     for (i = 0; i < items; i++, pProtocolWaitConds++, pAwait++) {
         if (pProtocolWaitConds->counter == None) {      /* XXX protocol change */
-            /*  this should take care of removing any triggers created by
-             *  this request that have already been registered on sync objects
-             */
-            FreeResource(pAwaitUnion->header.delete_id, X11_RESTYPE_NONE);
             client->errorValue = pProtocolWaitConds->counter;
-            return SyncErrorBase + XSyncBadCounter;
+            status = SyncErrorBase + XSyncBadCounter;
+            break;
         }
 
         /* sanity checks are in SyncInitTrigger */
         pAwait->trigger.pSync = NULL;
         pAwait->trigger.value_type = pProtocolWaitConds->value_type;
         pAwait->trigger.wait_value =
-            ((int64_t)pProtocolWaitConds->wait_value_hi << 32) |
-            pProtocolWaitConds->wait_value_lo;
+            SyncValueFromWords(pProtocolWaitConds->wait_value_hi,
+                               pProtocolWaitConds->wait_value_lo);
         pAwait->trigger.test_type = pProtocolWaitConds->test_type;
 
         status = SyncInitTrigger(client, &pAwait->trigger,
                                  pProtocolWaitConds->counter, RTCounter,
                                  XSyncCAAllTrigger);
-        if (status != Success) {
-            /*  this should take care of removing any triggers created by
-             *  this request that have already been registered on sync objects
-             */
-            FreeResource(pAwaitUnion->header.delete_id, X11_RESTYPE_NONE);
-            return status;
-        }
+        if (status != Success)
+            break;
         /* this is not a mistake -- same function works for both cases */
         pAwait->trigger.TriggerFired = SyncAwaitTriggerFired;
         pAwait->trigger.CounterDestroyed = SyncAwaitTriggerFired;
         pAwait->event_threshold =
-            ((int64_t) pProtocolWaitConds->event_threshold_hi << 32) |
-            pProtocolWaitConds->event_threshold_lo;
+            SyncValueFromWords(pProtocolWaitConds->event_threshold_hi,
+                               pProtocolWaitConds->event_threshold_lo);
 
         pAwait->pHeader = &pAwaitUnion->header;
         pAwaitUnion->header.num_waitconditions++;
     }
 
-    SyncAwaitEpilogue(client, items, pAwaitUnion);
+    /* Roll back partial registration before recomputing the brackets. */
+    if (status != Success)
+        FreeResource(pAwaitUnion->header.delete_id, X11_RESTYPE_NONE);
 
-    return Success;
+    syncBracketBatch = previousBracketBatch;
+    while (!xorg_list_is_empty(&bracketBatch)) {
+        SyncSystemCounter *sys =
+            xorg_list_first_entry(&bracketBatch, SyncSystemCounter,
+                                  pendingBrackets);
+
+        xorg_list_del(&sys->pendingBrackets);
+        SyncComputeBracketValues(sys->info.pCounter);
+    }
+
+    if (status == Success)
+        SyncAwaitEpilogue(client, items, pAwaitUnion);
+
+    return status;
 }
 
 /*
@@ -2596,12 +2625,23 @@ static int64_t *pnext_time;
 static void GetTime(void)
 {
     CARD32 millis = GetTimeInMillis();
-    CARD32 maxis  = (CARD32)(Now >> 32);
+    CARD32 maxis = (uint64_t) Now >> 32;
 
-    if (millis < (CARD32)(Now & 0xffffffff))
+    if (millis < (CARD32) Now)
         maxis++;
 
-    Now = ((int64_t)maxis << 32) | (int64_t)millis;
+    Now = SyncValueFromWords(maxis, millis);
+}
+
+static inline void
+SyncAdjustWaitForDeadline(void *wt, int64_t now, int64_t deadline)
+{
+    uint64_t delay = 0;
+
+    if (deadline > now)
+        delay = (uint64_t) deadline - (uint64_t) now;
+
+    AdjustWaitForDelay(wt, delay > INT_MAX ? INT_MAX : (int) delay);
 }
 
 /*
@@ -2611,18 +2651,9 @@ static void GetTime(void)
 /*ARGSUSED*/ static void
 ServertimeBlockHandler(void *env, void *wt)
 {
-    unsigned long timeout;
-
     if (pnext_time) {
         GetTime();
-
-        if (Now >= *pnext_time) {
-            timeout = 0;
-        }
-        else {
-            timeout = *pnext_time - Now;
-        }
-        AdjustWaitForDelay(wt, timeout);        /* os/utils.c */
+        SyncAdjustWaitForDeadline(wt, Now, *pnext_time);
     }
 }
 
@@ -2767,7 +2798,7 @@ IdleTimeBlockHandler(void *pCounter, void *wt)
          */
 
         if (idle < *greater) {
-            AdjustWaitForDelay(wt, *greater - idle);
+            SyncAdjustWaitForDeadline(wt, idle, *greater);
         }
         else {
             for (list = counter->sync.pTriglist; list;
@@ -2862,24 +2893,22 @@ init_system_idle_counter(const char *name, int deviceid)
     int64_t resolution = 4;
     int64_t idle;
     SyncCounter *idle_time_counter;
+    IdleCounterPriv *priv = malloc(sizeof(*priv));
 
+    if (!priv)
+        return NULL;
+
+    *priv = (IdleCounterPriv) { .deviceid = deviceid };
     IdleTimeQueryValue(NULL, &idle);
 
     idle_time_counter = SyncCreateSystemCounter(name, idle, resolution,
                                                 XSyncCounterUnrestricted,
                                                 IdleTimeQueryValue,
                                                 IdleTimeBracketValues);
-
-    if (idle_time_counter != NULL) {
-        IdleCounterPriv *priv = malloc(sizeof(IdleCounterPriv));
-
-        if (priv) {
-            priv->value_less = priv->value_greater = NULL;
-            priv->deviceid = deviceid;
-        }
-
+    if (idle_time_counter)
         idle_time_counter->pSysCounterInfo->private = priv;
-    }
+    else
+        free(priv);
 
     return idle_time_counter;
 }

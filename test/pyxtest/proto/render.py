@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 RenderQueryVersion = 0
 RenderQueryPictFormats = 1
 RenderCreatePicture = 4
+RenderSetPictureClipRectangles = 6
+RenderComposite = 8
 RenderCreateGlyphSet = 17
 RenderFreeGlyphSet = 19
 RenderAddGlyphs = 20
@@ -147,22 +149,109 @@ class QueryPictFormatsReply:
 class CreatePictureRequest:
     """RenderCreatePicture request."""
 
+    # Picture attribute mask bits
+    CPRepeat = 1 << 0
+
+    # Repeat values
+    RepeatNormal = 1
+
     opcode: int
     picture_id: int
     drawable: int
     format_id: int
     value_mask: int = 0
+    values: dict = field(default_factory=dict)
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        mask = self.value_mask
+        value_data = b""
+        for bit in sorted(self.values):
+            mask |= bit
+            value_data += struct.pack(f"{byte_order}I", self.values[bit])
+
+        req_len = (20 + len(value_data)) // 4
+        return (
+            struct.pack(
+                f"{byte_order}BBHIIII",
+                self.opcode,
+                RenderCreatePicture,
+                req_len,
+                self.picture_id,
+                self.drawable,
+                self.format_id,
+                mask,
+            )
+            + value_data
+        )
+
+
+@dataclass
+class SetPictureClipRectanglesRequest:
+    """RenderSetPictureClipRectangles request."""
+
+    opcode: int
+    picture: int
+    clip_x_origin: int = 0
+    clip_y_origin: int = 0
+    rectangles: list[tuple[int, int, int, int]] = field(default_factory=list)
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        rect_data = b""
+        for x, y, width, height in self.rectangles:
+            rect_data += struct.pack(f"{byte_order}hhHH", x, y, width, height)
+
+        req_len = (12 + len(rect_data)) // 4
+        return (
+            struct.pack(
+                f"{byte_order}BBH I hh",
+                self.opcode,
+                RenderSetPictureClipRectangles,
+                req_len,
+                self.picture,
+                self.clip_x_origin,
+                self.clip_y_origin,
+            )
+            + rect_data
+        )
+
+
+@dataclass
+class CompositeRequest:
+    """RenderComposite request."""
+
+    opcode: int
+    op: int
+    src: int
+    mask: int
+    dst: int
+    src_x: int = 0
+    src_y: int = 0
+    mask_x: int = 0
+    mask_y: int = 0
+    dst_x: int = 0
+    dst_y: int = 0
+    width: int = 0
+    height: int = 0
 
     def to_bytes(self, byte_order: str = "<") -> bytes:
         return struct.pack(
-            f"{byte_order}BBHIIII",
+            f"{byte_order}BBH BxH III hhhhhh HH",
             self.opcode,
-            RenderCreatePicture,
-            5,
-            self.picture_id,
-            self.drawable,
-            self.format_id,
-            self.value_mask,
+            RenderComposite,
+            9,
+            self.op,
+            0,
+            self.src,
+            self.mask,
+            self.dst,
+            self.src_x,
+            self.src_y,
+            self.mask_x,
+            self.mask_y,
+            self.dst_x,
+            self.dst_y,
+            self.width,
+            self.height,
         )
 
 

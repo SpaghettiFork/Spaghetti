@@ -87,10 +87,12 @@ enum {
     kXquartzWindowState,      // window visibility state has changed
     kXquartzWindowMoved,      // window has moved on screen
     kXquartzAccessibilityAction, // do an accessibility action on a managed window
+    kXquartzReloadKeyRepeat,  // reload the system key repeat settings
+    kXquartzSurfaceNotify,    // drain pending DRI surface events (see xprPostSurfaceEvent)
 };
 
 /* Send one of the above events to the server thread. */
-void
+Bool
 DarwinSendDDXEvent(int type, int argc, ...);
 
 /* A mask of the modifiers that are in our X11 keyboard layout:

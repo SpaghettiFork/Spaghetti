@@ -34,7 +34,6 @@ static DevPrivateKeyRec syncFdScreenPrivateKey;
 
 typedef struct _SyncFdScreenPrivate {
     SyncFdScreenFuncsRec        funcs;
-    CloseScreenProcPtr          CloseScreen;
 } SyncFdScreenPrivateRec, *SyncFdScreenPrivatePtr;
 
 static inline SyncFdScreenPrivatePtr sync_fd_screen_priv(ScreenPtr pScreen)
@@ -50,7 +49,7 @@ miSyncInitFenceFromFD(DrawablePtr pDraw, SyncFence *pFence, int fd, BOOL initial
 {
     SyncFdScreenPrivatePtr      priv = sync_fd_screen_priv(pDraw->pScreen);
 
-    if (!priv)
+    if (!priv || !priv->funcs.CreateFenceFromFd)
         return BadMatch;
 
     return (*priv->funcs.CreateFenceFromFd)(pDraw->pScreen, pFence, fd, initially_triggered);
@@ -61,7 +60,7 @@ miSyncFDFromFence(DrawablePtr pDraw, SyncFence *pFence)
 {
     SyncFdScreenPrivatePtr      priv = sync_fd_screen_priv(pDraw->pScreen);
 
-    if (!priv)
+    if (!priv || !priv->funcs.GetFenceFd)
         return -1;
 
     return (*priv->funcs.GetFenceFd)(pDraw->pScreen, pFence);
@@ -78,36 +77,19 @@ miSyncGetFdScreenFuncs(ScreenPtr pScreen)
     return &priv->funcs;
 }
 
-static Bool
-miSyncFdCloseScreen(ScreenPtr pScreen)
-{
-    SyncFdScreenPrivatePtr      priv = sync_fd_screen_priv(pScreen);
-
-    pScreen->CloseScreen = priv->CloseScreen;
-    free(priv);
-
-    return (*pScreen->CloseScreen) (pScreen);
-}
-
 Bool miSyncFdScreenInit(ScreenPtr pScreen,
                                   const SyncFdScreenFuncsRec *funcs)
 {
     SyncFdScreenPrivatePtr     priv;
 
-    /* Check to see if we've already been initialized */
-    if (sync_fd_screen_priv(pScreen) != NULL)
-        return FALSE;
-
-    if (!miSyncSetup(pScreen))
-        return FALSE;
-
     if (!dixPrivateKeyRegistered(&syncFdScreenPrivateKey)) {
-        if (!dixRegisterPrivateKey(&syncFdScreenPrivateKey, PRIVATE_SCREEN, 0))
+        if (!dixRegisterPrivateKey(&syncFdScreenPrivateKey, PRIVATE_SCREEN, sizeof(SyncFdScreenPrivateRec)))
             return FALSE;
     }
 
-    priv = calloc(1, sizeof (SyncFdScreenPrivateRec));
-    if (!priv)
+    priv = sync_fd_screen_priv(pScreen);
+
+    if (priv->funcs.version != 0)
         return FALSE;
 
     /* Will require version checks when there are multiple versions
@@ -116,10 +98,8 @@ Bool miSyncFdScreenInit(ScreenPtr pScreen,
 
     priv->funcs = *funcs;
 
-    priv->CloseScreen = pScreen->CloseScreen;
-    pScreen->CloseScreen = miSyncFdCloseScreen;
-
-    dixSetPrivate(&pScreen->devPrivates, &syncFdScreenPrivateKey, priv);
+    if (!miSyncSetup(pScreen))
+        return FALSE;
 
     return TRUE;
 }

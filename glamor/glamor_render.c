@@ -1571,6 +1571,8 @@ glamor_composite_clipped_region(CARD8 op,
     int i;
     int width;
     int height;
+    int x_copy;
+    int y_copy;
     BoxPtr box;
     int nbox;
     enum ca_state ca_state = CA_NONE;
@@ -1580,6 +1582,8 @@ glamor_composite_clipped_region(CARD8 op,
     nbox = RegionNumRects(region);
     width = extent->x2 - extent->x1;
     height = extent->y2 - extent->y1;
+    x_copy = x_source + extent->x1 - x_dest - dest->pDrawable->x;
+    y_copy = y_source + extent->y1 - y_dest - dest->pDrawable->y;
 
     x_temp_src = x_source;
     y_temp_src = y_source;
@@ -1608,9 +1612,9 @@ glamor_composite_clipped_region(CARD8 op,
             || (op == PictOpOver
                 && source->format == dest->format
                 && !PICT_FORMAT_A(source->format)))
-        && x_source >= 0 && y_source >= 0
-        && (x_source + width) <= source->pDrawable->width
-        && (y_source + height) <= source->pDrawable->height) {
+        && x_copy >= 0 && y_copy >= 0
+        && (x_copy + width) <= source->pDrawable->width
+        && (y_copy + height) <= source->pDrawable->height) {
         x_source += source->pDrawable->x;
         y_source += source->pDrawable->y;
         x_dest += dest->pDrawable->x;

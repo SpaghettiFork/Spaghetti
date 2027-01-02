@@ -223,14 +223,34 @@ struct message_struct {
     NSObject *arg;
 };
 
+@dynamic delegate;
+
+/* NSApplication.h does not declare these as IBOutlet. Interface Builder needs the declaration. */
+@dynamic mainMenu;
+@dynamic dockMenu;
+@dynamic helpMenu;
+@dynamic windowsMenu;
+@dynamic servicesMenu;
+
 /* Quartz mode initialization routine. This is often dynamically loaded
    but is statically linked into this X server. */
 Bool
 QuartzModeBundleInit(void);
 
+- (instancetype) init
+{
+    self = [super init];
+    if (self) {
+        _controller = [X11Controller new];
+        self.delegate = _controller;
+    }
+    return self;
+}
+
 - (void) dealloc
 {
-    self.controller = nil;
+    [_controller release];
+    _controller = nil;
     self.ax_windows = nil;
     self.ax_windows_by_id = nil;
     self.ax_main_element = nil;
@@ -278,6 +298,11 @@ QuartzModeBundleInit(void);
             bgMouseLocationUpdated = FALSE;
         }
         DarwinSendDDXEvent(kXquartzActivate, 0);
+
+        /* Clicking an X11 window activates X11 without posting
+         * NSApplicationDidBecomeActiveNotification.
+         */
+        DarwinSendDDXEvent(kXquartzReloadKeyRepeat, 0);
     }
     else {
 
@@ -317,6 +342,14 @@ QuartzModeBundleInit(void);
      * a permanently stale [NSScreen visibleFrame].
      */
     DarwinSendDDXEvent(kXquartzDisplayChanged, 0);
+}
+
+/* macOS posts no notification when key repeat settings change. Switching to
+ * System Settings deactivates XQuartz, so recheck them on activation.
+ */
+- (void) reload_key_repeat:(NSNotification *)notification
+{
+    DarwinSendDDXEvent(kXquartzReloadKeyRepeat, 0);
 }
 
 - (void) sendEvent:(NSEvent *)e
@@ -1288,7 +1321,7 @@ xpbproxy_x_thread(void *args)
     return NULL;
 }
 
-void
+int
 X11ApplicationMain(int argc, char **argv, char **envp)
 {
 #ifdef DEBUG
@@ -1299,8 +1332,8 @@ X11ApplicationMain(int argc, char **argv, char **envp)
         X11App = (X11Application *)[X11Application sharedApplication];
         [X11App read_defaults];
 
-        [NSBundle loadNibNamed:@"main" owner:NSApp];
-        [NSNotificationCenter.defaultCenter addObserver:NSApp
+        [NSBundle loadNibNamed:@"main" owner:X11App.controller];
+        [NSNotificationCenter.defaultCenter addObserver:X11App
                                                selector:@selector (became_key:)
                                                    name:NSWindowDidBecomeKeyNotification
                                                  object:nil];
@@ -1310,6 +1343,10 @@ X11ApplicationMain(int argc, char **argv, char **envp)
                                                  object:nil];
         [NSNotificationCenter.defaultCenter addObserver:NSApp
                                                selector:@selector (user_attention_became_active:)
+                                                   name:NSApplicationDidBecomeActiveNotification
+                                                 object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:NSApp
+                                               selector:@selector (reload_key_repeat:)
                                                    name:NSApplicationDidBecomeActiveNotification
                                                  object:nil];
         for (NSNotificationName name in @[NSApplicationDidBecomeActiveNotification,
@@ -1375,6 +1412,7 @@ X11ApplicationMain(int argc, char **argv, char **envp)
 
     [NSApp run];
     /* not reached */
+    exit(EXIT_SUCCESS);
 }
 
 @implementation X11Application (Private)

@@ -45,6 +45,15 @@ SyncNegativeTransition = 1
 SyncPositiveComparison = 2
 SyncNegativeComparison = 3
 
+# Alarm states
+SyncAlarmActive = 0
+SyncAlarmInactive = 1
+SyncAlarmDestroyed = 2
+
+# Event offsets from the extension first_event
+SyncCounterNotify = 0
+SyncAlarmNotify = 1
+
 
 @dataclass
 class InitializeRequest:
@@ -62,6 +71,21 @@ class InitializeRequest:
             2,  # 8 bytes = 2 words
             self.major,
             self.minor,
+        )
+
+
+@dataclass
+class ListSystemCountersRequest:
+    """SyncListSystemCounters request (4 bytes)."""
+
+    opcode: int
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        return struct.pack(
+            f"{byte_order}BBH",
+            self.opcode,
+            SyncListSystemCounters,
+            1,  # length = 1 word
         )
 
 
@@ -134,6 +158,23 @@ class QueryAlarmRequest:
             self.opcode,
             SyncQueryAlarm,
             2,
+            self.alarm_id,
+        )
+
+
+@dataclass
+class DestroyAlarmRequest:
+    """SyncDestroyAlarm request (8 bytes)."""
+
+    opcode: int
+    alarm_id: int
+
+    def to_bytes(self, byte_order: str = "<") -> bytes:
+        return struct.pack(
+            f"{byte_order}BBH I",
+            self.opcode,
+            SyncDestroyAlarm,
+            2,  # length = 2 words
             self.alarm_id,
         )
 
@@ -444,5 +485,102 @@ class QueryAlarmReply:
             delta_hi=delta_hi,
             delta_lo=delta_lo,
             events=events,
+            state=state,
+        )
+
+
+@dataclass
+class SystemCounter:
+    """One xSyncSystemCounter entry from a ListSystemCounters reply."""
+
+    counter: int
+    resolution_hi: int
+    resolution_lo: int
+    name: str
+
+
+@dataclass
+class ListSystemCountersReply:
+    """xSyncListSystemCountersReply plus its variable-length entries.
+
+    Each entry is 14 bytes (counter, resolution hi/lo, name length)
+    followed by the name, padded to a 4-byte boundary from the start
+    of the entry.
+    """
+
+    sequence: int
+    counters: list[SystemCounter]
+
+    @classmethod
+    def from_bytes(cls, data: bytes, byte_order: str = "<") -> "ListSystemCountersReply":
+        if len(data) < 32:
+            raise ValueError(
+                f"ListSystemCountersReply requires 32 bytes, got {len(data)}"
+            )
+
+        sequence = struct.unpack_from(f"{byte_order}H", data, 2)[0]
+        n_counters = struct.unpack_from(f"{byte_order}i", data, 8)[0]
+
+        counters = []
+        offset = 32
+        for _ in range(n_counters):
+            counter, resolution_hi, resolution_lo, name_len = struct.unpack_from(
+                f"{byte_order}IiIH", data, offset
+            )
+            name_start = offset + 14
+            name = data[name_start : name_start + name_len].decode(
+                "ascii", errors="replace"
+            )
+            counters.append(
+                SystemCounter(
+                    counter=counter,
+                    resolution_hi=resolution_hi,
+                    resolution_lo=resolution_lo,
+                    name=name,
+                )
+            )
+            offset += (14 + name_len + 3) & ~3
+
+        return cls(sequence=sequence, counters=counters)
+
+
+@dataclass
+class AlarmNotifyEvent:
+    """xSyncAlarmNotifyEvent (32 bytes)."""
+
+    kind: int
+    sequence: int
+    alarm_id: int
+    counter_value_hi: int
+    counter_value_lo: int
+    alarm_value_hi: int
+    alarm_value_lo: int
+    time: int
+    state: int
+
+    @classmethod
+    def from_bytes(cls, data: bytes, byte_order: str = "<") -> "AlarmNotifyEvent":
+        if len(data) < 32:
+            raise ValueError(f"AlarmNotifyEvent requires 32 bytes, got {len(data)}")
+
+        kind = data[1]
+        sequence = struct.unpack_from(f"{byte_order}H", data, 2)[0]
+        alarm_id = struct.unpack_from(f"{byte_order}I", data, 4)[0]
+        counter_value_hi = struct.unpack_from(f"{byte_order}i", data, 8)[0]
+        counter_value_lo = struct.unpack_from(f"{byte_order}I", data, 12)[0]
+        alarm_value_hi = struct.unpack_from(f"{byte_order}i", data, 16)[0]
+        alarm_value_lo = struct.unpack_from(f"{byte_order}I", data, 20)[0]
+        time = struct.unpack_from(f"{byte_order}I", data, 24)[0]
+        state = data[28]
+
+        return cls(
+            kind=kind,
+            sequence=sequence,
+            alarm_id=alarm_id,
+            counter_value_hi=counter_value_hi,
+            counter_value_lo=counter_value_lo,
+            alarm_value_hi=alarm_value_hi,
+            alarm_value_lo=alarm_value_lo,
+            time=time,
             state=state,
         )
